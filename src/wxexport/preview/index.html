@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微信聊天记录预览</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f5f6f7;
+    --panel: #ffffff;
+    --panel-2: #f0f1f4;
+    --text: #17181a;
+    --muted: #6b7076;
+    --border: rgba(0, 0, 0, .1);
+    --self: #95ec69;
+    --self-text: #10300a;
+    --other: #ffffff;
+    --accent: #0a7f45;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #141517;
+      --panel: #1c1d20;
+      --panel-2: #26282c;
+      --text: #e6e6e6;
+      --muted: #9a9ea4;
+      --border: rgba(255, 255, 255, .12);
+      --self: #2f7d3a;
+      --self-text: #e8ffe4;
+      --other: #26282c;
+      --accent: #58d68d;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.55 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    display: flex; gap: 12px; align-items: center; background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  #search {
+    margin-left: auto; width: 240px; padding: 6px 10px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+  }
+  main { flex: 1; display: flex; min-height: 0; }
+  #list {
+    width: 290px; border-right: 1px solid var(--border); overflow: auto;
+    background: var(--panel); flex: none;
+  }
+  .conv {
+    padding: 10px 14px; border-bottom: 1px solid var(--border); cursor: pointer;
+  }
+  .conv:hover { background: var(--panel-2); }
+  .conv.active { background: var(--panel-2); border-left: 3px solid var(--accent); padding-left: 11px; }
+  .conv .row { display: flex; align-items: baseline; gap: 8px; }
+  .conv .name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conv .time { margin-left: auto; color: var(--muted); font-size: 11px; flex: none; }
+  .conv .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .tag {
+    font-size: 11px; color: var(--accent); border: 1px solid currentColor;
+    border-radius: 4px; padding: 0 4px; flex: none;
+  }
+  #chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #chatHeader {
+    padding: 10px 18px; border-bottom: 1px solid var(--border); background: var(--panel);
+    display: flex; gap: 10px; align-items: baseline;
+  }
+  #chatHeader h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  #chatHeader span { color: var(--muted); font-size: 12px; }
+  #messages { flex: 1; overflow: auto; padding: 18px; }
+  .msg { display: flex; margin-bottom: 14px; gap: 8px; }
+  .msg.self { flex-direction: row-reverse; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 4px; background: var(--panel-2);
+    flex: none; display: grid; place-items: center; font-size: 11px; color: var(--muted);
+    border: 1px solid var(--border);
+  }
+  .body { max-width: min(640px, 78%); }
+  .who { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .bubble {
+    background: var(--other); padding: 8px 11px; border-radius: 6px;
+    border: 1px solid var(--border); word-break: break-word; white-space: pre-wrap;
+  }
+  .msg.self .bubble { background: var(--self); color: var(--self-text); border-color: transparent; }
+  .bubble img, .bubble video { max-width: 100%; max-height: 320px; border-radius: 4px; display: block; }
+  .bubble .file-link { color: var(--accent); text-decoration: none; word-break: break-all; }
+  .bubble .title { font-weight: 500; }
+  .bubble .desc { color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+  .bubble .quote {
+    border-left: 3px solid var(--border); padding: 2px 8px; margin-bottom: 4px;
+    color: var(--muted); font-size: 12px; white-space: pre-wrap;
+  }
+  .bubble .unresolved { color: var(--muted); font-size: 12px; }
+  .msg.system { justify-content: center; }
+  .msg.system .bubble {
+    background: transparent; border: none; color: var(--muted); font-size: 12px;
+    text-align: center; padding: 2px 8px;
+  }
+  .msg.system .avatar, .msg.system .who { display: none; }
+  .time-sep { text-align: center; color: var(--muted); font-size: 11px; margin: 16px 0 12px; }
+  #more { display: block; margin: 0 auto 16px; padding: 6px 16px; cursor: pointer;
+    border-radius: 6px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+  .empty { color: var(--muted); padding: 40px; text-align: center; }
+  @media (max-width: 760px) {
+    #list { width: 40%; }
+    #search { width: 130px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>微信聊天记录</h1>
+  <span class="meta" id="summary"></span>
+  <input id="search" placeholder="搜索会话 / 消息内容">
+</header>
+<main>
+  <div id="list"></div>
+  <div id="chat">
+    <div id="chatHeader"><h2>选择左侧会话</h2><span id="chatMeta"></span></div>
+    <div id="messages"><div class="empty">本地导出预览，数据全部来自本机文件。</div></div>
+  </div>
+</main>
+<script>
+const state = { convs: [], current: null, messages: [], shown: 200, keyword: "" };
+
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+));
+const fmtTime = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+async function boot() {
+  try {
+    const index = await (await fetch("index.json")).json();
+    state.convs = index.conversations || [];
+    $("#summary").textContent =
+      `${state.convs.length} 个会话 · ${state.convs.reduce((n, c) => n + (c.message_count || 0), 0)} 条消息`;
+    renderList();
+    if (state.convs.length) open(state.convs[0]);
+  } catch (err) {
+    $("#list").innerHTML = `<div class="empty">读取 index.json 失败：${esc(err.message)}<br>请通过 wxexport preview 启动本地服务</div>`;
+  }
+}
+
+function renderList() {
+  const kw = state.keyword.toLowerCase();
+  const items = state.convs.filter((c) =>
+    !kw || (c.name || "").toLowerCase().includes(kw) || (c.username || "").toLowerCase().includes(kw));
+  $("#list").innerHTML = items.map((c) => `
+    <div class="conv${state.current && state.current.id === c.id ? " active" : ""}" data-id="${esc(c.id)}">
+      <div class="row">
+        <span class="name">${esc(c.name || c.username)}</span>
+        ${c.kind === "group" ? '<span class="tag">群</span>' : ""}
+        <span class="time">${fmtTime(c.last_time ? new Date(c.last_time * 1000).toISOString() : "")}</span>
+      </div>
+      <div class="sub">${c.message_count || 0} 条消息</div>
+    </div>`).join("") || '<div class="empty">没有匹配的会话</div>';
+  document.querySelectorAll(".conv").forEach((el) =>
+    el.addEventListener("click", () => open(state.convs.find((c) => c.id === el.dataset.id))));
+}
+
+async function open(conv) {
+  if (!conv) return;
+  state.current = conv;
+  state.messages = [];
+  state.shown = 200;
+  renderList();
+  $("#chatHeader").innerHTML =
+    `<h2>${esc(conv.name || conv.username)}</h2><span id="chatMeta">${conv.kind === "group" ? "群聊" : "单聊"} · ${conv.message_count || 0} 条</span>`;
+  $("#messages").innerHTML = '<div class="empty">加载中…</div>';
+  try {
+    const text = await (await fetch(conv.path)).text();
+    state.messages = text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    renderMessages();
+  } catch (err) {
+    $("#messages").innerHTML = `<div class="empty">读取失败：${esc(err.message)}</div>`;
+  }
+}
+
+function renderMessages() {
+  const kw = state.keyword.toLowerCase();
+  let list = state.messages;
+  if (kw) list = list.filter((m) => (m.text || "").toLowerCase().includes(kw) ||
+    (m.title || "").toLowerCase().includes(kw));
+  const slice = list.slice(Math.max(0, list.length - state.shown));
+  const parts = [];
+  if (list.length > slice.length) parts.push('<button id="more">加载更早的消息</button>');
+  let lastDay = "";
+  for (const m of slice) {
+    const day = (m.created_at || "").slice(0, 10);
+    if (day && day !== lastDay) {
+      lastDay = day;
+      parts.push(`<div class="time-sep">${esc(day)}</div>`);
+    }
+    parts.push(renderMessage(m));
+  }
+  if (!list.length) parts.push('<div class="empty">没有消息</div>');
+  $("#messages").innerHTML = parts.join("");
+  $("#messages").scrollTop = $("#messages").scrollHeight;
+  const more = $("#more");
+  if (more) more.addEventListener("click", () => { state.shown += 200; renderMessages(); });
+}
+
+function renderAttachments(m) {
+  return (m.attachments || []).map((a) => {
+    if (!a.path || (a.status !== "ok" && a.status !== "partial")) {
+      const detail = a.detail ? ` ${esc(a.detail)}` : "";
+      const raw = a.path ? ` <a href="${esc(a.path)}" target="_blank">原始数据</a>` : "";
+      return `<div class="unresolved">[${esc(a.kind)} 未解析]${detail}${raw}</div>`;
+    }
+    if (a.kind === "image") return `<img loading="lazy" src="${esc(a.path)}" alt="图片">`;
+    if (a.kind === "video" && a.status === "ok") return `<video controls preload="none" src="${esc(a.path)}"></video>`;
+    if (a.kind === "video") return `<a class="file-link" href="${esc(a.path)}" target="_blank">视频缩略图</a>`;
+    if (a.kind === "voice") return `<a class="file-link" href="${esc(a.path)}">语音 ${a.duration_ms ? (a.duration_ms / 1000).toFixed(1) + "s" : ""}</a>`;
+    return `<a class="file-link" href="${esc(a.path)}" download>${esc(m.title || a.kind)}</a>`;
+  }).join("");
+}
+
+function renderMessage(m) {
+  if (m.type === "system") {
+    return `<div class="msg system"><div class="bubble">${esc(m.text || m.title)}</div></div>`;
+  }
+  const self = m.sender && m.sender.is_self;
+  const who = self ? "" : `<div class="who">${esc(m.sender && m.sender.name)}</div>`;
+  const quote = m.quoted
+    ? `<div class="quote">${esc(m.quoted.sender_name || "")}：${esc(m.quoted.text || "")}</div>` : "";
+  const title = m.title && m.type !== "text"
+    ? `<div class="title">${esc(m.title)}</div>${m.desc ? `<div class="desc">${esc(m.desc)}</div>` : ""}` : "";
+  const body = m.type === "text" ? esc(m.text || "") : (title || esc(m.text || ""));
+  const atts = renderAttachments(m);
+  const url = m.raw && m.raw.url
+    ? `<div class="desc">${esc(m.raw.url)}</div>` : "";
+  return `
+    <div class="msg${self ? " self" : ""}">
+      <div class="avatar">${esc((m.sender && m.sender.name || "?").slice(0, 1))}</div>
+      <div class="body">${who}
+        <div class="bubble" title="${esc(m.created_at)}">${quote}${body}${atts}${url}</div>
+      </div>
+    </div>`;
+}
+
+$("#search").addEventListener("input", (e) => {
+  state.keyword = e.target.value.trim();
+  if (state.current) { state.shown = 200; renderMessages(); }
+  renderList();
+});
+
+boot();
+</script>
+</body>
+</html>

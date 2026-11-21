@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from .config import Settings, default_export_dir, default_wechat_root, default_work_dir
+from .export import Exporter
+from .media import MediaResolver
+from .ops.pipeline import prepare, resolve_account
+from .preview import serve, write_preview
+from .source.discovery import discover
+
+
+def _common() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--wechat-root", type=Path, default=default_wechat_root(),
+                        help="微信数据根目录（默认 Documents/WeChat Files）")
+    parser.add_argument("--account", help="账号 wxid，多个账号时必填")
+    parser.add_argument("--work-dir", type=Path, default=default_work_dir(),
+                        help="工作目录（密钥缓存、明文库）")
+    parser.add_argument("--out", type=Path, default=default_export_dir(),
+                        help="导出目录")
+    parser.add_argument("--key", dest="key_hex", help="手工指定 32/64 位 hex 密钥")
+    parser.add_argument("--db-dir", type=Path, help="已解密数据库目录（相对账号根结构）")
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="wxexport", description="本地导出微信 3.x 聊天记录为 JSON"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("detect", parents=[_common()], help="发现账号与数据库")
+
+    keys = sub.add_parser("keys", parents=[_common()], help="从微信进程内存获取密钥")
+    keys.add_argument("--no-persist", action="store_true", help="不写入 DPAPI 缓存")
+
+    sub.add_parser("decrypt", parents=[_common()], help="解密数据库到工作目录")
+
+    export = sub.add_parser("export", parents=[_common()], help="导出为 JSON/JSONL")
+    export.add_argument("--chat", help="只导出指定会话（名称 / wxid / 会话 ID）")
+    export.add_argument("--since", help="起始日期，如 2024-01-01")
+    export.add_argument("--no-media", action="store_true", help="不导出附件")
+    export.add_argument("--incremental", action="store_true", help="增量导出")
+
+    preview = sub.add_parser("preview", parents=[_common()], help="本地预览已导出数据")
+    preview.add_argument("--port", type=int, default=8765)
+    preview.add_argument("--no-browser", action="store_true")
+    return parser
+
+
+def _settings(args) -> Settings:
+    return Settings(
+        wechat_root=args.wechat_root,
+        work_dir=args.work_dir,
+        export_dir=args.out,
+        account=args.account,
+        key_hex=args.key_hex,
+        db_dir=args.db_dir,
+        only_chat=getattr(args, "chat", None),
+        since=_parse_since(getattr(args, "since", None)),
+    )
+
+
+def _parse_since(value: str | None) -> int | None:
+    if not value:
+        return None
+    if value.isdigit():
+        return int(value)
+    try:
+        return int(datetime.fromisoformat(value).timestamp())
+    except ValueError:
+        raise SystemExit(f"无法解析日期：{value}")
+
+
+def cmd_detect(args) -> int:
+    accounts = discover(args.wechat_root)
+    if not accounts:
+        print(f"未在 {args.wechat_root} 发现微信数据")
+        return 1
+    for account in accounts:
+        info = account.summary()
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_keys(args) -> int:
+    settings = _settings(args)
+    settings.ensure_dirs()
+    account = resolve_account(settings)
+    prepared = prepare(settings, persist_key=not args.no_persist)
+    print(json.dumps(
+        {"wxid": account.wxid, "profile": prepared.profile, "key": prepared.key_hex},
+        ensure_ascii=False, indent=2,
+    ))
+    print("提示：密钥已写入 DPAPI 缓存，仅当前 Windows 用户可解")
+    prepared.schema.close()
+    return 0
+
+
+def cmd_decrypt(args) -> int:
+    settings = _settings(args)
+    prepared = prepare(settings)
+    print(f"明文库目录：{prepared.plain_root}")
+    prepared.schema.close()
+    return 0
+
+
+def cmd_export(args) -> int:
+    settings = _settings(args)
+    settings.ensure_dirs()
+    prepared = prepare(settings)
+    account = prepared.account
+    schema = prepared.schema
+
+    print("读取会话列表……")
+    conversations = schema.conversations(since=settings.since)
+    if settings.only_chat:
+        needle = settings.only_chat.lower()
+        conversations = [
+            c for c in conversations
+            if needle in {c.name.lower(), c.username.lower(), c.id.lower()}
+        ]
+        if not conversations:
+            raise SystemExit(f"未找到会话：{settings.only_chat}")
+    print(f"待导出会话：{len(conversations)}")
+
+    resolver = MediaResolver(
+        account.root, settings.export_dir, schema, enabled=not args.no_media
+    )
+    exporter = Exporter(
+        account, schema, settings.export_dir, resolver,
+        settings.work_dir / "state.json", incremental=args.incremental,
+    )
+
+    def progress(index: int, total: int, conv, count: int) -> None:
+        print(f"[{index}/{total}] {conv.name}：{count} 条")
+
+    manifest = exporter.run(conversations, progress=progress)
+    write_preview(settings.export_dir)
+    schema.close()
+
+    stats = manifest["stats"]
+    print(json.dumps({
+        "export_dir": str(settings.export_dir),
+        "conversations": stats["conversations"],
+        "messages": stats["messages"],
+        "attachments_ok": stats["attachments_ok"],
+        "attachments_unresolved": stats["attachments_unresolved"],
+    }, ensure_ascii=False, indent=2))
+    print("完成。运行 `wxexport preview` 打开本地预览。")
+    return 0
+
+
+def cmd_preview(args) -> int:
+    export_root = args.out
+    if not (export_root / "index.json").exists():
+        raise SystemExit(f"{export_root} 中没有导出数据，请先运行 export")
+    write_preview(export_root)
+    serve(export_root, port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    handlers = {
+        "detect": cmd_detect,
+        "keys": cmd_keys,
+        "decrypt": cmd_decrypt,
+        "export": cmd_export,
+        "preview": cmd_preview,
+    }
+    return handlers[args.command](args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,16 @@
+# 本地导出产物与工作目录：含明文聊天记录、附件、解密数据库和密钥缓存，禁止提交
+.wxexport/
+export/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 本地环境
+.env
+.pypirc

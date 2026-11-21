@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def default_wechat_root() -> Path:
+    """微信 3.x 默认数据根目录。"""
+    return Path(os.environ.get("USERPROFILE", Path.home())) / "Documents" / "WeChat Files"
+
+
+def default_work_dir() -> Path:
+    return Path.cwd() / ".wxexport"
+
+
+def default_export_dir() -> Path:
+    return Path.cwd() / "export"
+
+
+@dataclass
+class Settings:
+    wechat_root: Path = field(default_factory=default_wechat_root)
+    work_dir: Path = field(default_factory=default_work_dir)
+    export_dir: Path = field(default_factory=default_export_dir)
+    account: str | None = None
+    key_hex: str | None = None
+    db_dir: Path | None = None
+    with_media: bool = True
+    only_chat: str | None = None
+    since: int | None = None
+
+    def ensure_dirs(self) -> None:
+        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.export_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def plain_dir(self) -> Path:
+        """解密后的明文库目录。"""
+        return self.work_dir / "plain"
