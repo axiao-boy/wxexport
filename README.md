@@ -75,7 +75,7 @@ wxexport detect --wechat-root "$env:USERPROFILE\xwechat_files"
 wxexport export --account wxid_xxxxxxxx
 ```
 
-### 2. 全量导出
+### 2. 导出（首次全量，之后断点续导）
 
 ```powershell
 wxexport export
@@ -131,14 +131,16 @@ wxexport export --since 2025-01-01
 # 不导出附件，只导出消息与附件元数据
 wxexport export --no-media
 
-# 基于上次状态追加新消息
-wxexport export --incremental
+# 忽略已有进度，强制全量重导
+wxexport export --full
 ```
 
 注意：
 
-- 非增量导出会重建 `--out/conversations`，并使用本次筛选结果重写 `index.json` 和 `manifest.json`。试导出单个会话时，建议使用独立的 `--out`。
-- 增量导出依赖 `--work-dir/state.json`（4.x 为 `state4.json`），请保持工作目录和导出目录不变。
+- 默认就是续导：再次执行会读取每个会话已有的 `messages.jsonl`，只追加新消息；中断或崩溃后重新执行即可继续，不会重复追加。
+- 崩溃留下的不完整尾行会自动截断；进度以实际文件为准，不依赖状态文件是否及时写入。
+- `--full` 会清理 `--out/conversations` 和状态后重新全量导出，并使用本次筛选结果重写 `index.json` 和 `manifest.json`。试导出单个会话时，仍建议使用独立的 `--out`。
+- `--incremental` 仍可传入，仅用于兼容旧脚本，现在等同于默认行为。
 - 已解密数据库按源文件大小和修改时间复用；源库变化后会重新解密。
 - 导出期间微信仍在写入数据。若遇到坏页或结果不完整，可在消息同步较少时重新导出。
 
@@ -163,7 +165,7 @@ wxexport export --incremental
 | `--key HEX` | 手工指定数据库密钥；微信 3.x 通常为 64 位 hex |
 | `--db-dir PATH` | 直接读取已解密数据库，不再获取密钥 |
 
-`export` 额外支持 `--chat`、`--since`、`--no-media`、`--incremental`；`preview` 额外支持 `--port`、`--no-browser`。
+`export` 额外支持 `--chat`、`--since`、`--no-media`、`--full`（以及兼容参数 `--incremental`）；`preview` 额外支持 `--port`、`--no-browser`。
 
 ## 密钥相关
 
@@ -284,4 +286,4 @@ export\
 
 ### 如何彻底重新导出
 
-先停止预览服务，再使用新的 `--out`，或清理旧的导出目录后执行非增量导出。删除 `.wxexport` 会同时删除密钥缓存、明文库和增量状态，下次将重新获取密钥并解密。
+先停止预览服务，再使用新的 `--out`，或直接执行 `wxexport export --full`。删除 `.wxexport` 会同时删除密钥缓存、明文库和导出状态，下次将重新获取密钥并解密。

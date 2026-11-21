@@ -46,7 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--chat", help="只导出指定会话（名称 / wxid / 会话 ID）")
     export.add_argument("--since", help="起始日期，如 2024-01-01")
     export.add_argument("--no-media", action="store_true", help="不导出附件")
-    export.add_argument("--incremental", action="store_true", help="增量导出")
+    export.add_argument("--full", action="store_true",
+                        help="强制全量重导，清理已有导出和断点")
+    export.add_argument("--incremental", action="store_true",
+                        help="兼容旧参数；现在默认从断点续导")
 
     preview = sub.add_parser("preview", parents=[_common()], help="本地预览已导出数据")
     preview.add_argument("--port", type=int, default=8765)
@@ -154,9 +157,14 @@ def cmd_export(args) -> int:
             account.root, settings.export_dir, schema, enabled=not args.no_media
         )
     state_name = "state4.json" if account.version == "4.x" else "state.json"
+    incremental = not args.full
+    if args.full:
+        print("全量模式：清理已有导出后重新开始")
+    elif (settings.export_dir / "conversations").exists():
+        print("续导模式：复用已有消息，从中断处继续（--full 强制全量）")
     exporter = Exporter(
         account, schema, settings.export_dir, resolver,
-        settings.work_dir / state_name, incremental=args.incremental,
+        settings.work_dir / state_name, incremental=incremental,
     )
 
     bar = {"pct": -1}
