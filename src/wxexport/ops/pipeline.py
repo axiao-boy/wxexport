@@ -24,8 +24,53 @@ class Prepared:
     plain_root: Path
 
 
-def resolve_account(settings: Settings) -> Account:
+def _auto_logged_in4(accounts: list[Account], settings: Settings, log,
+                     persist_key: bool) -> Account | None:
+    """用进程内存中的逐库密钥判断当前登录的 4.x 账号。"""
+    candidates = [account for account in accounts if account.version == "4.x"]
+    if not candidates:
+        return None
+    from ..key.memory4 import capture_keys_multi, save_cache
+
+    log(f"正在识别当前登录的 4.x 账号（{len(candidates)} 个候选）……")
+    notices: list[str] = []
+
+    def _quiet(message: str) -> None:
+        if not message.startswith("  匹配"):
+            notices.append(message)
+
+    captured = capture_keys_multi(
+        [account.root for account in candidates], _quiet
+    )
+    for message in notices:
+        log(message)
+    best: Account | None = None
+    best_score = (0, 0)
+    for account in candidates:
+        keys = captured.get(account.root) or {}
+        score = (
+            int("db_storage/message/message_0.db" in keys)
+            + int("db_storage/contact/contact.db" in keys),
+            len(keys),
+        )
+        if score > best_score:
+            best, best_score = account, score
+    if best is None or best_score[1] == 0:
+        return None
+    log(f"已自动选择当前登录账号：{best.wxid}")
+    if persist_key and captured.get(best.root):
+        save_cache(settings.key4_path, captured[best.root])
+    return best
+
+
+def resolve_account(settings: Settings, log=print,
+                    persist_key: bool = True) -> Account:
     accounts = discover(settings.wechat_root)
+    if settings.account or len(accounts) <= 1:
+        return pick_account(accounts, settings.account, prompt=True)
+    auto = _auto_logged_in4(accounts, settings, log, persist_key)
+    if auto is not None:
+        return auto
     return pick_account(accounts, settings.account, prompt=True)
 
 
@@ -125,7 +170,7 @@ def decrypt_all(settings: Settings, account: Account, passphrase: bytes,
 
 def prepare(settings: Settings, log=print, persist_key: bool = True) -> Prepared:
     settings.ensure_dirs()
-    account = resolve_account(settings)
+    account = resolve_account(settings, log, persist_key)
 
     if account.version == "4.x":
         return _prepare4(settings, account, log, persist_key)

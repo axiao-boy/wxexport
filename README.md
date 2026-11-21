@@ -63,13 +63,13 @@ python -m wxexport detect
 wxexport detect
 ```
 
-默认扫描 3.x 的 `%USERPROFILE%\Documents\WeChat Files`。4.x 需要显式指定 `xwechat_files`：
+默认根据正在运行的客户端选择数据目录：`Weixin.exe` 在运行且存在 `xwechat_files` 时用 4.x，否则用 3.x 的 `WeChat Files`。也可以显式指定：
 
 ```powershell
 wxexport detect --wechat-root "$env:USERPROFILE\xwechat_files"
 ```
 
-有多个账号时，`detect`、`export`、`keys`、`decrypt` 会在终端里列出账号并提示按序号选择；也可以继续用参数跳过选择：
+有多个账号时，`export`、`keys`、`decrypt` 会先用进程内存中的逐库密钥自动识别当前登录的 4.x 账号，识别不到再提示按序号选择；`detect` 始终列出账号供选择。也可以直接指定：
 
 ```powershell
 wxexport export --account wxid_xxxxxxxx
@@ -80,6 +80,8 @@ wxexport export --account wxid_xxxxxxxx
 ```powershell
 wxexport export
 ```
+
+省略 `--account` 时会自动使用当前登录的账号，无需手动输入目录。
 
 默认产物位置：
 

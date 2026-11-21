@@ -160,9 +160,10 @@ def _ctx_keys(handle, ctx_address: int) -> tuple[bytes, bytes] | None:
     return None
 
 
-def _scan_process(handle, dbs: list[Path], rel_root: Path,
-                  found: dict[str, dict], log) -> None:
+def _scan_process(handle, targets: list[tuple[Path, list[Path], dict]],
+                  log) -> None:
     seen: set[bytes] = set()
+    multi = len(targets) > 1
     for base, size in _regions(handle):
         if size > 256 * 1024 * 1024:
             continue
@@ -187,31 +188,41 @@ def _scan_process(handle, dbs: list[Path], rel_root: Path,
             if aes_key in seen:
                 continue
             seen.add(aes_key)
-            for db in dbs:
-                if not db_page1_ok(db, aes_key):
-                    continue
-                rel = db.relative_to(rel_root).as_posix()
-                if rel in found:
-                    continue
-                found[rel] = {
-                    "aes": aes_key.hex(),
-                    "mac": mac_key.hex() if db_mac_ok(db, mac_key) else None,
-                    "salt": db.read_bytes()[:16].hex(),
-                }
-                log(f"  匹配 {rel}")
+            for account_root, dbs, found in targets:
+                for db in dbs:
+                    if not db_page1_ok(db, aes_key):
+                        continue
+                    rel = db.relative_to(account_root).as_posix()
+                    if rel in found:
+                        continue
+                    found[rel] = {
+                        "aes": aes_key.hex(),
+                        "mac": mac_key.hex() if db_mac_ok(db, mac_key) else None,
+                        "salt": db.read_bytes()[:16].hex(),
+                    }
+                    label = f"{account_root.name}/{rel}" if multi else rel
+                    log(f"  匹配 {label}")
 
 
-def capture_keys(account_root: Path, log=print) -> dict[str, dict]:
-    """扫描微信进程，返回 {相对库路径: {aes, mac, salt}}。"""
-    root = account_root / "db_storage"
-    dbs = [p for p in sorted(root.rglob("*.db")) if p.stat().st_size >= PAGE_SIZE]
-    if not dbs:
-        return {}
-    found: dict[str, dict] = {}
+def capture_keys_multi(account_roots: list[Path],
+                       log=print) -> dict[Path, dict]:
+    """扫描一次进程内存，同时匹配多个账号，返回 {账号根目录: 密钥表}。"""
+    result: dict[Path, dict] = {}
+    targets: list[tuple[Path, list[Path], dict]] = []
+    for account_root in account_roots:
+        root = account_root / "db_storage"
+        dbs = [p for p in sorted(root.rglob("*.db"))
+               if p.stat().st_size >= PAGE_SIZE]
+        found: dict[str, dict] = {}
+        result[account_root] = found
+        if dbs:
+            targets.append((account_root, dbs, found))
+    if not targets:
+        return result
     pids = find_pids()
     if not pids:
         log("未发现运行中的微信进程")
-        return {}
+        return result
     for pid in pids:
         handle = k32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
                                  False, pid)
@@ -219,10 +230,15 @@ def capture_keys(account_root: Path, log=print) -> dict[str, dict]:
             log(f"无法读取进程 {pid}（请以管理员身份运行）")
             continue
         try:
-            _scan_process(handle, dbs, account_root, found, log)
+            _scan_process(handle, targets, log)
         finally:
             k32.CloseHandle(handle)
-    return found
+    return result
+
+
+def capture_keys(account_root: Path, log=print) -> dict[str, dict]:
+    """扫描微信进程，返回 {相对库路径: {aes, mac, salt}}。"""
+    return capture_keys_multi([account_root], log)[account_root]
 
 
 def load_cache(path: Path) -> dict[str, dict]:

@@ -6,8 +6,20 @@ from pathlib import Path
 
 
 def default_wechat_root() -> Path:
-    """微信 3.x 默认数据根目录。"""
-    return Path(os.environ.get("USERPROFILE", Path.home())) / "Documents" / "WeChat Files"
+    """微信数据根目录：客户端正在运行时优先对应的版本。"""
+    home = Path(os.environ.get("USERPROFILE", Path.home()))
+    legacy = home / "Documents" / "WeChat Files"
+    modern = home / "xwechat_files"
+    try:
+        from .key.memory4 import find_pids
+
+        if modern.exists() and find_pids(("Weixin.exe",)):
+            return modern
+    except Exception:
+        pass
+    if legacy.exists():
+        return legacy
+    return modern if modern.exists() else legacy
 
 
 def default_work_dir() -> Path:

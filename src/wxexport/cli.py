@@ -17,8 +17,9 @@ from .source.discovery import choose_account, discover, pick_account
 def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--wechat-root", type=Path, default=default_wechat_root(),
-                        help="微信数据根目录（3.x 的 WeChat Files 或 4.x 的 xwechat_files）")
-    parser.add_argument("--account", help="账号 wxid，多个账号时必填")
+                        help="微信数据根目录；默认按正在运行的客户端选择 3.x/4.x")
+    parser.add_argument("--account",
+                        help="账号 wxid；省略时自动识别当前登录账号，无法识别再提示选择")
     parser.add_argument("--work-dir", type=Path, default=default_work_dir(),
                         help="工作目录（密钥缓存、明文库）")
     parser.add_argument("--out", type=Path, default=default_export_dir(),
