@@ -23,7 +23,13 @@
 
 ## 安装
 
-在项目根目录执行：
+已发布到 PyPI，可直接安装：
+
+```powershell
+pip install wxexport
+```
+
+也可以从源码开发安装，在项目根目录执行：
 
 ```powershell
 py -3.11 -m venv .venv

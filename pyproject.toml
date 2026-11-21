@@ -6,8 +6,16 @@ build-backend = "setuptools.build_meta"
 name = "wxexport"
 version = "0.1.0"
 description = "本地导出微信 3.x 聊天记录为 JSON/JSONL"
+readme = "README.md"
 requires-python = ">=3.10"
+authors = [{ name = "axiao-boy" }]
+keywords = ["wechat", "export", "json", "backup"]
 dependencies = ["pycryptodome>=3.19", "pilk>=0.2", "lz4>=4.3"]
+
+[project.urls]
+Homepage = "https://github.com/axiao-boy/wxexport"
+Repository = "https://github.com/axiao-boy/wxexport"
+Issues = "https://github.com/axiao-boy/wxexport/issues"
 
 [project.scripts]
 wxexport = "wxexport.cli:main"
@@ -16,4 +24,4 @@ wxexport = "wxexport.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-wxexport = ["preview/*.html"]
+wxexport = ["preview/*.html", "key/offsets.json"]
