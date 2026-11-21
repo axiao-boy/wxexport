@@ -1,0 +1,412 @@
+"""微信 4.x 附件解析。
+
+4.x 媒体目录与 3.x 不同：
+- 图片：``msg/attach/<talker_md5>/<YYYY-MM>/Img/<hash>[_h|_t].dat``，
+  旧格式是固定单字节 0x62 XOR；新格式（V2）是 AES-128-ECB 头 + 单字节 XOR 尾；
+- 视频：``msg/video/<YYYY-MM>/<md5>.mp4`` 与 ``<md5>_thumb.jpg``（明文）；
+- 文件：``msg/file/<YYYY-MM>/<原始文件名>``（明文）。
+
+V2 图片的 AES key 由 ``md5(str(uin) + wxid)[:16]`` 派生，uin 不在库内，
+首次使用时按目录名里的 ``md5(uin)[:4]`` 后缀反推并缓存到工作目录。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import mimetypes
+import re
+import struct
+from pathlib import Path
+
+from Crypto.Cipher import AES
+
+from ..model.entities import Attachment, Message
+from ..schema.wechat3 import RawMessage
+from .resolver import (
+    IMAGE_MAGIC,
+    MIME_BY_EXT,
+    MediaResolver,
+    decode_image_dat,
+    sniff_ext,
+)
+
+HEX = set("0123456789abcdef")
+
+V2_MAGIC = b"\x07\x08V2\x08\x07"
+
+# 判断 V2 AES 头是否解出图片时的额外魔数
+EXTRA_MAGIC = (b"wxgf", b"BM", b"II*\x00", b"MM\x00*")
+
+# 图片文件末尾特征，用于反推 XOR 尾部密钥
+TAIL_MARKERS = (
+    (b"\xff\xd9", 2),          # JPEG
+    (b"\xae\x42\x60\x82", 4),  # PNG IEND
+    (b"\x3b", 1),              # GIF
+)
+
+ACCOUNT_SUFFIX_RE = re.compile(r"^(?P<wxid>.+)_(?P<suffix>[0-9a-f]{4})$")
+
+
+def _looks_image(data: bytes) -> bool:
+    if sniff_ext(data):
+        return True
+    return any(data.startswith(magic) for magic in EXTRA_MAGIC)
+
+
+def _xor_key_from_tail(data: bytes) -> int | None:
+    for marker, size in TAIL_MARKERS:
+        if len(data) < size:
+            continue
+        tail = data[-size:]
+        key = tail[0] ^ marker[0]
+        if all(tail[i] ^ marker[i] == key for i in range(size)):
+            return key
+    return None
+
+
+def decode_image_v4(data: bytes, aes_key: bytes | None,
+                    xor_key: int | None = None) -> tuple[bytes, str] | None:
+    """解密 4.x 图片 .dat（明文 / 旧 XOR / V2 混合格式）。"""
+    ext = sniff_ext(data)
+    if ext:
+        return data, ext
+
+    if data.startswith(V2_MAGIC):
+        if aes_key is None:
+            return None
+        if len(data) < 15:
+            return None
+        aes_len, xor_len = struct.unpack("<II", data[6:14])
+        body = data[15:]
+        aligned = min(aes_len // 16 * 16 + 16, len(body))
+        middle_end = max(len(body) - xor_len, 0)
+        aes_size = min(aligned, middle_end)
+        if aes_size < 16:
+            return None
+        try:
+            plain = AES.new(aes_key, AES.MODE_ECB).decrypt(body[:aes_size])
+        except ValueError:
+            return None
+        out = plain[:aes_len]
+        if aes_size < middle_end:
+            out += body[aes_size:middle_end]
+        if xor_len:
+            if xor_key is None:
+                xor_key = _xor_key_from_tail(data)
+            if xor_key is None:
+                return None
+            out += bytes(b ^ xor_key for b in body[middle_end:])
+        ext = sniff_ext(out)
+        return (out, ext) if ext else None
+
+    return decode_image_dat(data)
+
+
+def _md5_of_name(name: str) -> str | None:
+    stem = name.split("_", 1)[0].split(".", 1)[0].lower()
+    if len(stem) == 32 and all(ch in HEX for ch in stem):
+        return stem
+    return None
+
+
+class MediaResolver4(MediaResolver):
+    """在 3.x 路径解析器基础上，按 4.x 目录规则查找附件。"""
+
+    def __init__(self, account_root: Path, export_root: Path, schema,
+                 enabled: bool = True, work_dir: Path | None = None,
+                 log=None):
+        super().__init__(account_root, export_root, schema, enabled)
+        self.work_dir = work_dir
+        self.log = log or (lambda _msg: None)
+        self._images: dict[str, list[Path]] | None = None
+        self._videos: dict[str, dict[str, Path]] | None = None
+        self._files: dict[str, list[Path]] | None = None
+        self._image_key: bytes | None = None
+        self._image_xor: int | None = None
+        self._image_key_loaded = False
+
+    # ---------- 索引 ----------
+    def _image_index(self) -> dict[str, list[Path]]:
+        if self._images is not None:
+            return self._images
+        index: dict[str, list[Path]] = {}
+        base = self.account_root / "msg" / "attach"
+        if base.exists():
+            for path in base.rglob("*"):
+                if not path.is_file():
+                    continue
+                md5 = _md5_of_name(path.name)
+                if md5:
+                    index.setdefault(md5, []).append(path)
+        self._images = index
+        return index
+
+    def _video_index(self) -> dict[str, dict[str, Path]]:
+        if self._videos is not None:
+            return self._videos
+        index: dict[str, dict[str, Path]] = {}
+        base = self.account_root / "msg" / "video"
+        if base.exists():
+            for path in base.rglob("*"):
+                if not path.is_file():
+                    continue
+                md5 = _md5_of_name(path.name)
+                if not md5:
+                    continue
+                slot = index.setdefault(md5, {})
+                if path.suffix.lower() in {".mp4", ".mov", ".mkv", ".avi"}:
+                    slot["video"] = path
+                elif path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                    slot["thumb"] = path
+        self._videos = index
+        return index
+
+    def _file_index(self) -> dict[str, list[Path]]:
+        if self._files is not None:
+            return self._files
+        index: dict[str, list[Path]] = {}
+        skip = {".dat", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
+                ".mp4", ".mov", ".mkv", ".avi"}
+        for base in (self.account_root / "msg" / "file",
+                     self.account_root / "msg" / "attach"):
+            if not base.exists():
+                continue
+            for path in base.rglob("*"):
+                if not path.is_file() or path.suffix.lower() in skip:
+                    continue
+                index.setdefault(path.name.lower(), []).append(path)
+        self._files = index
+        return index
+
+    # ---------- 图片密钥 ----------
+    @property
+    def _image_key_path(self) -> Path | None:
+        if self.work_dir is None:
+            return None
+        return self.work_dir / "image_key4.bin"
+
+    def _load_image_key(self) -> None:
+        if self._image_key_loaded:
+            return
+        self._image_key_loaded = True
+        path = self._image_key_path
+        if path is None or not path.exists():
+            return
+        try:
+            from ..key import store as key_store
+
+            payload = json.loads(key_store.unprotect(path.read_bytes()))
+        except Exception:
+            return
+        if payload.get("account") != self.account_root.name:
+            return
+        try:
+            self._image_key = bytes.fromhex(payload["aes"])
+        except (KeyError, ValueError):
+            return
+        self._image_xor = payload.get("xor")
+
+    def _save_image_key(self, uin: int, wxid: str, aes_key: bytes,
+                        xor_key: int | None) -> None:
+        path = self._image_key_path
+        if path is None:
+            return
+        payload = {
+            "account": self.account_root.name,
+            "uin": uin,
+            "wxid": wxid,
+            "aes": aes_key.hex(),
+            "xor": xor_key,
+        }
+        try:
+            from ..key import store as key_store
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(key_store.protect(json.dumps(payload).encode()))
+        except Exception:
+            pass
+
+    def _ensure_image_key(self, data: bytes) -> None:
+        """确保 V2 图片密钥可用；首次调用会按目录后缀反推 uin（约 20 秒）。"""
+        self._load_image_key()
+        sample = data[15:31]
+        if self._image_key is not None and len(sample) == 16:
+            try:
+                if _looks_image(AES.new(self._image_key, AES.MODE_ECB).decrypt(sample)):
+                    return
+            except ValueError:
+                pass
+            self._image_key = None
+
+        match = ACCOUNT_SUFFIX_RE.match(self.account_root.name)
+        if not match:
+            return
+        wxid = match.group("wxid")
+        suffix = match.group("suffix")
+        xor_key = _xor_key_from_tail(data)
+        if xor_key is None:
+            return
+
+        self.log(f"正在推导 4.x 图片密钥（账号后缀 {suffix}）……")
+        for uin in range(xor_key, 1 << 32, 256):
+            if not hashlib.md5(str(uin).encode()).hexdigest().startswith(suffix):
+                continue
+            aes_key = hashlib.md5(
+                (str(uin) + wxid).encode()
+            ).hexdigest()[:16].encode()
+            try:
+                if _looks_image(AES.new(aes_key, AES.MODE_ECB).decrypt(sample)):
+                    self._image_key = aes_key
+                    self._image_xor = xor_key
+                    self._save_image_key(uin, wxid, aes_key, xor_key)
+                    self.log(f"已获取 4.x 图片密钥（uin={uin}）")
+                    return
+            except ValueError:
+                continue
+
+    # ---------- 选择 ----------
+    @staticmethod
+    def _image_rank(path: Path) -> tuple[int, int]:
+        name = path.name.lower()
+        if name.endswith("_h") or name.endswith("_h.dat"):
+            rank = 0
+        elif name.endswith("_w") or name.endswith("_w.dat"):
+            rank = 1
+        elif "_t_" in name:
+            rank = 2
+        else:
+            rank = 3
+        return rank, -path.stat().st_size
+
+    def _best_image(self, md5: str) -> tuple[Path, bool] | None:
+        candidates = self._image_index().get(md5)
+        if not candidates:
+            return None
+        path = sorted(candidates, key=self._image_rank)[0]
+        is_thumb = "_t_" in path.name.lower()
+        return path, is_thumb
+
+    def _save_image(self, path: Path, attachment: Attachment, media_dir: Path,
+                    thumb: bool = False) -> None:
+        data = path.read_bytes()
+        if data.startswith(V2_MAGIC):
+            self._ensure_image_key(data)
+            decoded = decode_image_v4(data, self._image_key, self._image_xor)
+        else:
+            decoded = decode_image_dat(data)
+        if not decoded:
+            attachment.status = "unresolved"
+            attachment.original = str(path)
+            if data.startswith(V2_MAGIC) and self._image_key is None:
+                attachment.detail = "4.x V2 图片密钥未获取"
+            return
+        data, ext = decoded
+        attachment.path, attachment.sha256, attachment.size = self._save(
+            data, ext, media_dir
+        )
+        attachment.mime = MIME_BY_EXT.get(ext, "image/jpeg")
+        attachment.original = str(path)
+        attachment.status = "ok"
+        if thumb:
+            attachment.detail = "缩略图（原图未下载）"
+
+    def _resource_hash(self, message: Message) -> str | None:
+        lookup = getattr(self.schema, "media_hash", None)
+        if lookup is None:
+            return None
+        try:
+            return lookup(
+                server_id=message.server_id,
+                local_id=message.raw.get("local_id"),
+                create_time=message.raw.get("create_time"),
+            )
+        except Exception:
+            return None
+
+    # ---------- 主流程 ----------
+    def _resolve_one(self, message: Message, attachment: Attachment,
+                     raw: RawMessage, refs: list[str], media_dir: Path) -> None:
+        if attachment.kind in ("image", "sticker"):
+            xml_md5 = str(
+                message.raw.get("md5")
+                or message.raw.get("cdnthumbmd5")
+                or attachment.detail
+                or ""
+            ).strip().lower()
+            candidates: list[str] = []
+            resource = self._resource_hash(message)
+            if resource:
+                candidates.append(resource)
+            if len(xml_md5) == 32 and xml_md5 not in candidates:
+                candidates.append(xml_md5)
+            found = None
+            for md5 in candidates:
+                found = self._best_image(md5)
+                if found:
+                    break
+            if found:
+                self._save_image(found[0], attachment, media_dir, found[1])
+            else:
+                attachment.status = "unresolved"
+                if attachment.kind == "sticker":
+                    attachment.detail = (
+                        f"{attachment.detail or ''}（表情原图未在本地缓存中找到）"
+                    ).strip()
+            return
+
+        if attachment.kind == "video":
+            md5 = str(message.raw.get("md5") or "").strip().lower()
+            slot = self._video_index().get(md5, {}) if len(md5) == 32 else {}
+            video = slot.get("video")
+            if video:
+                attachment.path, attachment.sha256, attachment.size = \
+                    self._save_stream(video, video.suffix.lower(), media_dir)
+                attachment.mime = MIME_BY_EXT.get(
+                    video.suffix.lower(), "video/mp4"
+                )
+                attachment.original = str(video)
+                attachment.status = "ok"
+                return
+            thumb = slot.get("thumb")
+            if thumb:
+                data = thumb.read_bytes()
+                decoded = decode_image_dat(data)
+                if decoded:
+                    data = decoded[0]
+                attachment.path, attachment.sha256, attachment.size = self._save(
+                    data, ".jpg", media_dir
+                )
+                attachment.mime = "image/jpeg"
+                attachment.original = str(thumb)
+                attachment.detail = "仅缩略图（视频未下载）"
+                attachment.status = "partial"
+                return
+            attachment.status = "unresolved"
+            return
+
+        if attachment.kind == "file":
+            name = (message.title or attachment.detail or "").strip()
+            candidates = self._file_index().get(name.lower(), [])
+            if not candidates:
+                attachment.status = "unresolved"
+                return
+            path = max(candidates, key=lambda p: p.stat().st_size)
+            suffix = path.suffix.lower()
+            attachment.path, attachment.sha256, attachment.size = \
+                self._save_stream(path, suffix, media_dir)
+            attachment.mime = MIME_BY_EXT.get(suffix) or \
+                mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            attachment.original = str(path)
+            attachment.detail = attachment.detail or path.name
+            attachment.status = "ok"
+            if not message.title:
+                message.title = path.name
+            return
+
+        if attachment.kind == "voice":
+            # 语音数据来自 media_0.db VoiceInfo，复用 3.x 的 SILK 转换逻辑
+            super()._resolve_one(message, attachment, raw, refs, media_dir)
+            return
+
+        attachment.status = "unresolved"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from ..source.discovery import Account, discover, pick_account
 @dataclass
 class Prepared:
     account: Account
-    schema: Wechat3Schema
+    schema: object
     key_hex: str
     profile: str
     plain_root: Path
@@ -25,13 +26,7 @@ class Prepared:
 
 def resolve_account(settings: Settings) -> Account:
     accounts = discover(settings.wechat_root)
-    account = pick_account(accounts, settings.account)
-    if account.version != "3.x":
-        raise SystemExit(
-            f"账号 {account.wxid} 是 {account.version} 结构。当前仅支持 3.x 自动导出；"
-            "微信 4.2 的密钥无法通过静态内存读取，需要动态注入，暂未启用。"
-        )
-    return account
+    return pick_account(accounts, settings.account, prompt=True)
 
 
 def _profile_by_name(name: str):
@@ -132,6 +127,9 @@ def prepare(settings: Settings, log=print, persist_key: bool = True) -> Prepared
     settings.ensure_dirs()
     account = resolve_account(settings)
 
+    if account.version == "4.x":
+        return _prepare4(settings, account, log, persist_key)
+
     if settings.db_dir:
         plain_root = settings.db_dir
         key_hex, profile_name = "", "external"
@@ -145,6 +143,144 @@ def prepare(settings: Settings, log=print, persist_key: bool = True) -> Prepared
         account=account,
         schema=schema,
         key_hex=key_hex,
+        profile=profile_name,
+        plain_root=plain_root,
+    )
+
+
+def decrypt_all4(settings: Settings, account: Account, keys: dict,
+                 log=print) -> Path:
+    """用逐库密钥解密 4.x 库，输出到独立的 plain4 目录。"""
+    from ..crypto import decrypt_db4
+
+    plain_root = settings.plain4_dir
+    marker_path = plain_root / ".decrypted.json"
+    marker: dict = {}
+    if marker_path.exists():
+        try:
+            marker = json.loads(marker_path.read_text("utf-8"))
+        except Exception:
+            marker = {}
+
+    total = len(keys)
+    for index, rel in enumerate(sorted(keys), 1):
+        src = account.root / rel
+        if not src.exists():
+            continue
+        dst = plain_root / rel
+        stat = src.stat()
+        record = marker.get(rel)
+        if (
+            dst.exists()
+            and record
+            and record.get("size") == stat.st_size
+            and record.get("mtime") == int(stat.st_mtime)
+        ):
+            log(f"[{index}/{total}] 跳过（已解密） {rel}")
+            continue
+        info = keys[rel]
+        try:
+            aes_key = bytes.fromhex(info["aes"])
+            mac_key = bytes.fromhex(info["mac"]) if info.get("mac") else None
+        except (KeyError, ValueError):
+            log(f"[{index}/{total}] 密钥格式异常，跳过 {rel}")
+            continue
+        log(f"[{index}/{total}] 解密 {rel}")
+        show_bar = log is print and sys.stdout.isatty()
+
+        def tick(done: int, pages: int, _rel: str = rel) -> None:
+            if show_bar:
+                sys.stdout.write(f"\r  解密 {_rel}  {done * 100 // pages:3d}%")
+                sys.stdout.flush()
+
+        report = decrypt_db4(src, dst, aes_key, mac_key, progress=tick)
+        if show_bar:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+        marker[rel] = {
+            "size": stat.st_size,
+            "mtime": int(stat.st_mtime),
+            "bad_pages": len(report["bad_pages"]),
+        }
+        if report["bad_pages"]:
+            log(f"  警告：{len(report['bad_pages'])} 个坏页")
+
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    marker_path.write_text(json.dumps(marker, indent=2), "utf-8")
+
+    for critical in ("db_storage/message/message_0.db",
+                     "db_storage/contact/contact.db"):
+        if not (plain_root / critical).exists():
+            raise SystemExit(
+                f"4.x 关键库 {critical} 未解密，密钥可能不完整；"
+                "请在微信登录并保持运行后重试"
+            )
+    return plain_root
+
+
+def _prepare4(settings: Settings, account: Account, log=print,
+              persist_key: bool = True) -> Prepared:
+    from ..crypto import db_page1_ok
+    from ..key.memory4 import capture_keys, load_cache, save_cache
+    from ..schema.wechat4 import Wechat4Schema
+
+    if settings.key_hex:
+        raise SystemExit("微信 4.x 使用逐库密钥，不支持 --key 手工指定")
+
+    if settings.db_dir:
+        plain_root = settings.db_dir
+        profile_name = "external"
+    else:
+        cached = load_cache(settings.key4_path)
+        keys: dict = {}
+        for rel, info in cached.items():
+            src = account.root / rel
+            try:
+                aes_key = bytes.fromhex(info["aes"])
+            except (KeyError, ValueError):
+                continue
+            if src.exists() and db_page1_ok(src, aes_key):
+                keys[rel] = info
+
+        # 4.x 每个库独立密钥；附件索引库（message_resource/media_0 等）
+        # 可能是登录后新建的，缓存里没有也要重新采集。
+        all_dbs = [
+            path for path in (account.root / "db_storage").rglob("*.db")
+            if path.is_file() and path.stat().st_size >= 4096
+            and not path.name.endswith("_fts.db")
+        ]
+        missing = [
+            path for path in all_dbs
+            if path.relative_to(account.root).as_posix() not in keys
+        ]
+        if keys and not missing:
+            log(f"使用缓存的 4.x 逐库密钥（{len(keys)} 个库）")
+        else:
+            log("正在扫描微信进程内存获取 4.x 逐库密钥……")
+            captured = capture_keys(account.root, log)
+            if captured:
+                keys.update(captured)
+                if persist_key:
+                    save_cache(settings.key4_path, keys)
+            if not keys:
+                raise SystemExit(
+                    "未能获取 4.x 密钥。请确认微信已登录并保持运行；"
+                    "如仍失败，请以管理员身份运行"
+                )
+            if missing and not all(
+                path.relative_to(account.root).as_posix() in keys
+                for path in missing
+            ):
+                log("警告：部分库未取到密钥，导出可能缺少对应会话")
+        plain_root = decrypt_all4(settings, account, keys, log)
+        profile_name = "wechat4-memscan"
+
+    schema = Wechat4Schema(account, plain_root)
+    account.self_username = schema.resolve_self_username()
+    return Prepared(
+        account=account,
+        schema=schema,
+        key_hex="",
         profile=profile_name,
         plain_root=plain_root,
     )

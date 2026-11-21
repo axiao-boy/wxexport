@@ -9,6 +9,16 @@ from .profiles import (
     parse_key,
     probe,
 )
+from .sqlcipher4 import (
+    PAGE_SIZE as PAGE4_SIZE,
+    RESERVE as RESERVE4,
+    Decrypt4Error,
+    db_mac_ok,
+    db_page1_ok,
+    decrypt_db4,
+    mac_ok,
+    page1_ok,
+)
 
 __all__ = [
     "PROFILES",
@@ -20,4 +30,12 @@ __all__ = [
     "detect_profile",
     "parse_key",
     "probe",
+    "PAGE4_SIZE",
+    "RESERVE4",
+    "Decrypt4Error",
+    "db_mac_ok",
+    "db_page1_ok",
+    "decrypt_db4",
+    "mac_ok",
+    "page1_ok",
 ]

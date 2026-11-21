@@ -17,6 +17,10 @@ class Account:
     media_dbs: list[Path] = field(default_factory=list)
     contact_db: Path | None = None
     client_version: str | None = None
+    # 仅 4.x：公众号消息库、会话库、库内真实账号名（目录名可能带 _ab20 后缀）
+    biz_msg_dbs: list[Path] = field(default_factory=list)
+    session_db: Path | None = None
+    self_username: str | None = None
 
     @property
     def has_data(self) -> bool:
@@ -31,6 +35,8 @@ class Account:
             "msg_dbs": [p.name for p in self.msg_dbs],
             "media_dbs": [p.name for p in self.media_dbs],
             "contact_db": self.contact_db.name if self.contact_db else None,
+            "biz_msg_dbs": [p.name for p in self.biz_msg_dbs],
+            "session_db": self.session_db.name if self.session_db else None,
             "msg_db_bytes": sum(p.stat().st_size for p in self.msg_dbs),
         }
 
@@ -95,9 +101,18 @@ def _detect_account(dir_path: Path, version: str | None) -> Account | None:
     msg_dir = dir_path / "Msg"
     if (dir_path / "db_storage").is_dir():
         db_storage = dir_path / "db_storage"
-        msg_dbs = _sorted_dbs(list((db_storage / "message").glob("message_*.db")))
+        message_dir = db_storage / "message"
+        msg_dbs = _sorted_dbs([
+            p for p in message_dir.glob("message_*.db")
+            if re.fullmatch(r"message_\d+\.db", p.name)
+        ])
+        biz_msg_dbs = _sorted_dbs([
+            p for p in message_dir.glob("biz_message_*.db")
+            if re.fullmatch(r"biz_message_\d+\.db", p.name)
+        ])
         media_dbs = _sorted_dbs(list((db_storage / "media").glob("media_*.db")))
         contact_db = db_storage / "contact" / "contact.db"
+        session_db = db_storage / "session" / "session.db"
         return Account(
             wxid=dir_path.name,
             root=dir_path,
@@ -105,6 +120,8 @@ def _detect_account(dir_path: Path, version: str | None) -> Account | None:
             msg_dbs=msg_dbs,
             media_dbs=media_dbs,
             contact_db=contact_db if contact_db.exists() else None,
+            biz_msg_dbs=biz_msg_dbs,
+            session_db=session_db if session_db.exists() else None,
         )
 
     if msg_dir.is_dir():
@@ -140,11 +157,46 @@ def discover(root: Path) -> list[Account]:
     return accounts
 
 
-def pick_account(accounts: list[Account], name: str | None) -> Account:
+def _account_label(account: Account) -> str:
+    size = sum(p.stat().st_size for p in account.msg_dbs)
+    label = (f"{account.wxid}  [{account.version}]  "
+             f"{len(account.msg_dbs)} 个消息库，{size / 1048576:.1f} MB")
+    if account.client_version:
+        label += f"，微信 {account.client_version}"
+    return label
+
+
+def choose_account(accounts: list[Account]) -> Account:
+    """在终端里按序号选择账号。"""
+    print("发现多个微信账号：")
+    for index, account in enumerate(accounts, 1):
+        print(f"  {index}. {_account_label(account)}")
+    while True:
+        try:
+            raw = input(
+                f"请选择账号序号 (1-{len(accounts)}，直接回车退出)："
+            ).strip()
+        except EOFError:
+            raise SystemExit("\n已取消")
+        if not raw:
+            raise SystemExit("已取消")
+        if raw.isdigit() and 1 <= int(raw) <= len(accounts):
+            account = accounts[int(raw) - 1]
+            print(f"已选择：{account.wxid}")
+            if account.version == "4.x":
+                print("提示：4.x 需要该账号保持登录在微信中，才能从内存读取密钥。")
+            return account
+        print("输入无效，请重新输入。")
+
+
+def pick_account(accounts: list[Account], name: str | None,
+                 prompt: bool = False) -> Account:
     if not accounts:
         raise SystemExit("未发现可用的微信数据目录，请用 --wechat-root 指定")
     if not name:
         if len(accounts) > 1:
+            if prompt and sys.stdin.isatty():
+                return choose_account(accounts)
             names = ", ".join(a.wxid for a in accounts)
             raise SystemExit(f"发现多个账号，请用 --account 指定：{names}")
         return accounts[0]

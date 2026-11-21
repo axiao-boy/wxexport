@@ -1,27 +1,29 @@
 # wxexport
 
-将本机 **Windows 微信 3.x** 聊天记录导出为 JSON/JSONL，并导出图片、语音、视频、文件和自定义表情，附带本地 HTML 预览。
+将本机 **Windows 微信 3.x / 4.x** 聊天记录导出为 JSON/JSONL，并导出图片、语音、视频、文件和自定义表情，附带本地 HTML 预览。
 
-当前实现已在本机 **WeChat 3.9.12.55** 上验证。
+当前实现已在本机 **WeChat 3.9.12.55** 和 **Weixin 4.2.0.53** 上验证。
 
 - **3.x**：完整支持，自动读取密钥并导出。
-- **4.0 / 4.1**：可识别目录结构，密钥提取尚未验证。
-- **4.2**：暂不支持。密钥不再以明文形式驻留进程内存，自动化读取需要动态注入，当前未启用。
+- **4.x（4.2 已实测）**：支持逐库解密，以及文本、图片（含 V2 新格式）、语音、视频、文件导出；需保持目标账号登录在微信中才能从内存取密钥。
+- **4.x 表情**：只有本机已缓存原图的表情能导出；未落盘的表情会标记为 `unresolved`。
+- **4.0 / 4.1**：目录结构相近，但未实测。
 
 ## 功能
 
-- 自动发现微信账号、数据库和客户端版本。
+- 自动发现微信账号、数据库和客户端版本；多账号可交互选择。
 - 从运行中的微信进程读取数据库密钥，支持 DPAPI 本地缓存和手工密钥。
 - 解密 SQLCipher 数据库，不修改微信原始数据库。
 - 导出文本、图片、语音、视频、文件、表情、链接、引用、转账、红包和系统消息等。
-- 图片 `.dat` 解码、SILK 语音转 WAV、视频与文件导出、自定义表情提取。
+- 图片 `.dat` 解码（3.x 旧格式、4.x V2 格式）、SILK 语音转 WAV、视频与文件导出、自定义表情提取。
+- 命令行显示库级/页级解密进度和会话内消息进度。
 - 每个会话生成 `messages.jsonl`，并生成会话索引和导出清单。
 - 内置本地 HTML 预览，支持会话切换、搜索、分页和附件查看。
 
 ## 使用前提
 
-1. Windows 10/11，Python 3.10+（本机使用 Python 3.11 验证）。
-2. 微信 3.x 已登录并保持运行；自动读取密钥时不要退出微信。
+1. Windows 10/11，Python 3.10+（本机使用 Python 3.11 / 3.14 验证）。
+2. 微信 3.x 或 4.x 已登录并保持运行；自动读取密钥时不要退出微信。4.x 需登录到要导出的那个账号。
 3. 仅导出本人本机账号数据。请妥善保管导出的明文消息、附件和密钥缓存。
 4. 首次全量导出需要足够磁盘空间：工作目录会保存明文数据库，导出目录会保存 JSON 与附件。
 
@@ -41,13 +43,13 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-安装后可直接使用 `wxexport` 命令。依赖为 `pycryptodome`、`pilk` 和 `lz4`。
+安装后可直接使用 `wxexport` 命令。依赖为 `pycryptodome`、`lz4` 和 `zstandard`；SILK 转 WAV 还需要 `pilk`，它在 Python 3.14 及以上暂无可用轮子，因此这些版本会自动跳过安装并导出原始 `.silk`。
 
 也可以不安装包，直接在项目根目录运行：
 
 ```powershell
 $env:PYTHONPATH = "$PWD\src"
-python -m pip install pycryptodome pilk lz4
+python -m pip install pycryptodome lz4 zstandard
 python -m wxexport detect
 ```
 
@@ -61,7 +63,13 @@ python -m wxexport detect
 wxexport detect
 ```
 
-默认扫描 `%USERPROFILE%\Documents\WeChat Files`。有多个账号时，在后续命令中添加：
+默认扫描 3.x 的 `%USERPROFILE%\Documents\WeChat Files`。4.x 需要显式指定 `xwechat_files`：
+
+```powershell
+wxexport detect --wechat-root "$env:USERPROFILE\xwechat_files"
+```
+
+有多个账号时，`detect`、`export`、`keys`、`decrypt` 会在终端里列出账号并提示按序号选择；也可以继续用参数跳过选择：
 
 ```powershell
 wxexport export --account wxid_xxxxxxxx
@@ -82,6 +90,16 @@ wxexport export
 
 ```powershell
 wxexport export --work-dir D:\wx-work --out D:\wx-backup
+```
+
+4.x 示例（先在微信中登录目标账号）：
+
+```powershell
+wxexport export `
+  --wechat-root "$env:USERPROFILE\xwechat_files" `
+  --account wxid_xxxxxxxx `
+  --work-dir D:\wx-work-4x `
+  --out D:\wx-backup-4x
 ```
 
 ### 3. 打开 HTML 预览
@@ -118,7 +136,7 @@ wxexport export --incremental
 注意：
 
 - 非增量导出会重建 `--out/conversations`，并使用本次筛选结果重写 `index.json` 和 `manifest.json`。试导出单个会话时，建议使用独立的 `--out`。
-- 增量导出依赖 `--work-dir/state.json`，请保持工作目录和导出目录不变。
+- 增量导出依赖 `--work-dir/state.json`（4.x 为 `state4.json`），请保持工作目录和导出目录不变。
 - 已解密数据库按源文件大小和修改时间复用；源库变化后会重新解密。
 - 导出期间微信仍在写入数据。若遇到坏页或结果不完整，可在消息同步较少时重新导出。
 
@@ -136,8 +154,8 @@ wxexport export --incremental
 
 | 参数 | 说明 |
 | --- | --- |
-| `--wechat-root PATH` | 微信数据根目录，默认 `Documents/WeChat Files` |
-| `--account WXID` | 多账号时指定账号 |
+| `--wechat-root PATH` | 微信数据根目录；3.x 为 `WeChat Files`，4.x 为 `xwechat_files` |
+| `--account WXID` | 指定账号；省略时多账号会交互选择 |
 | `--work-dir PATH` | 密钥缓存、明文库和增量状态目录 |
 | `--out PATH` | 导出目录 |
 | `--key HEX` | 手工指定数据库密钥；微信 3.x 通常为 64 位 hex |
@@ -147,7 +165,9 @@ wxexport export --incremental
 
 ## 密钥相关
 
-自动模式优先按客户端版本从 `WeChatWin.dll` 读取密钥，未知版本会尝试邻域搜索。密钥验证成功后，默认以 Windows DPAPI 加密保存到 `.wxexport/key.bin`，仅当前 Windows 用户可解。
+3.x：自动模式优先按客户端版本从 `WeChatWin.dll` 读取密钥，未知版本会尝试邻域搜索。密钥验证成功后，默认以 Windows DPAPI 加密保存到 `.wxexport/key.bin`，仅当前 Windows 用户可解。
+
+4.x：每个库使用独立密钥，从当前登录的 `Weixin.exe` 进程内存采集，按库验证后以 DPAPI 保存到 `.wxexport/key4.bin`。切换账号后需要先在微信里登录目标账号，再重新运行；4.x 不支持 3.x 的 64 位 hex `--key`。首次导出 V2 格式图片时会根据账号目录后缀反推图片密钥（约 20 秒），之后缓存在 `.wxexport/image_key4.bin`。
 
 ```powershell
 # 获取密钥但不写入缓存
@@ -188,10 +208,16 @@ export\
       └─ media\               # 图片、语音、视频、文件、表情
 
 .wxexport\
-├─ key.bin                    # DPAPI 加密的密钥缓存
-├─ state.json                 # 增量导出状态
-└─ plain\                     # 解密后的数据库
+├─ key.bin                    # 3.x DPAPI 密钥缓存
+├─ key4.bin                   # 4.x 逐库 DPAPI 密钥缓存
+├─ image_key4.bin             # 4.x V2 图片密钥缓存
+├─ state.json                 # 3.x 增量导出状态
+├─ state4.json                # 4.x 增量导出状态
+├─ plain\                     # 3.x 解密后的数据库
+└─ plain4\                    # 4.x 解密后的数据库
 ```
+
+3.x 与 4.x 的密钥、明文库和状态文件完全分开；多账号建议为每个账号单独指定 `--work-dir` 和 `--out`。
 
 附件按内容 SHA-256 命名并去重。消息中的 `attachments[].status` 含义：
 
@@ -208,9 +234,9 @@ export\
 
 ## 常见问题
 
-### 找不到 WeChat.exe
+### 找不到 WeChat.exe / Weixin.exe
 
-请先登录微信并保持运行，再执行 `keys` 或 `export`。
+请先登录微信并保持运行，再执行 `keys` 或 `export`。4.x 请确认传入的是 `xwechat_files` 根目录，并且目标账号处于登录状态。
 
 ### 无法读取进程内存
 
@@ -218,7 +244,11 @@ export\
 
 ### 当前版本无法自动获取密钥
 
-版本偏移表之外的客户端会回退到邻域搜索。若仍失败，可手工提供 `--key`。微信 4.0 不在当前支持范围内。
+版本偏移表之外的 3.x 客户端会回退到邻域搜索，仍失败时可手工提供 `--key`。4.x 需要目标账号正在登录；若刚切换账号，请等待微信完成登录后再运行。
+
+### 4.x 的表情或刚发送的图片没有导出
+
+4.x 表情只导出本机已缓存的原图，`gameext` 等未落盘的表情无法离线恢复。刚发送的数据可能还在 WAL 中，可稍后重试或重新登录后再导出。
 
 ### 预览页空白或提示读取失败
 

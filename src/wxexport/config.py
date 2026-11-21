@@ -36,5 +36,15 @@ class Settings:
 
     @property
     def plain_dir(self) -> Path:
-        """解密后的明文库目录。"""
+        """解密后的明文库目录（3.x）。"""
         return self.work_dir / "plain"
+
+    @property
+    def plain4_dir(self) -> Path:
+        """解密后的明文库目录（4.x，与 3.x 严格分开）。"""
+        return self.work_dir / "plain4"
+
+    @property
+    def key4_path(self) -> Path:
+        """4.x 逐库密钥缓存。"""
+        return self.work_dir / "key4.bin"

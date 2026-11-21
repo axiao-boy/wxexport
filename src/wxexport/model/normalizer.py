@@ -157,7 +157,13 @@ def normalize(raw: RawMessage, conv: Conversation, contacts: dict[str, Contact],
         type="other",
         raw_type=raw.type,
         created_at=_iso(raw.create_time),
-        raw={"local_id": raw.local_id, "sub_type": raw.sub_type, "shard": raw.shard},
+        raw={
+            "local_id": raw.local_id,
+            "sub_type": raw.sub_type,
+            "shard": raw.shard,
+            "server_id": raw.server_id,
+            "create_time": raw.create_time,
+        },
     )
 
     base_type = TYPE_MAP.get(raw.type, "other")
@@ -207,6 +213,7 @@ def normalize(raw: RawMessage, conv: Conversation, contacts: dict[str, Contact],
     if base_type == "video":
         msg.type = "video"
         attrs = xml_attrs(root, ".//videomsg") if root is not None else {}
+        msg.raw["md5"] = attrs.get("md5")
         from .entities import Attachment
 
         seconds = _int(attrs.get("playlength"))

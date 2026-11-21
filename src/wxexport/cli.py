@@ -11,13 +11,13 @@ from .export import Exporter
 from .media import MediaResolver
 from .ops.pipeline import prepare, resolve_account
 from .preview import serve, write_preview
-from .source.discovery import discover
+from .source.discovery import choose_account, discover, pick_account
 
 
 def _common() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--wechat-root", type=Path, default=default_wechat_root(),
-                        help="微信数据根目录（默认 Documents/WeChat Files）")
+                        help="微信数据根目录（3.x 的 WeChat Files 或 4.x 的 xwechat_files）")
     parser.add_argument("--account", help="账号 wxid，多个账号时必填")
     parser.add_argument("--work-dir", type=Path, default=default_work_dir(),
                         help="工作目录（密钥缓存、明文库）")
@@ -30,7 +30,7 @@ def _common() -> argparse.ArgumentParser:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="wxexport", description="本地导出微信 3.x 聊天记录为 JSON"
+        prog="wxexport", description="本地导出微信 3.x/4.x 聊天记录为 JSON"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -82,6 +82,15 @@ def cmd_detect(args) -> int:
     if not accounts:
         print(f"未在 {args.wechat_root} 发现微信数据")
         return 1
+    if args.account:
+        account = pick_account(accounts, args.account)
+        print(json.dumps(account.summary(), ensure_ascii=False, indent=2))
+        return 0
+    if len(accounts) > 1 and sys.stdin.isatty():
+        account = choose_account(accounts)
+        print(json.dumps(account.summary(), ensure_ascii=False, indent=2))
+        print(f"\n后续命令可加 --account {account.wxid}，或省略 --account 交互选择。")
+        return 0
     for account in accounts:
         info = account.summary()
         print(json.dumps(info, ensure_ascii=False, indent=2))
@@ -93,11 +102,14 @@ def cmd_keys(args) -> int:
     settings.ensure_dirs()
     account = resolve_account(settings)
     prepared = prepare(settings, persist_key=not args.no_persist)
-    print(json.dumps(
-        {"wxid": account.wxid, "profile": prepared.profile, "key": prepared.key_hex},
-        ensure_ascii=False, indent=2,
-    ))
-    print("提示：密钥已写入 DPAPI 缓存，仅当前 Windows 用户可解")
+    info = {"wxid": account.wxid, "profile": prepared.profile}
+    if prepared.key_hex:
+        info["key"] = prepared.key_hex
+    elif prepared.account.version == "4.x":
+        info["keys_file"] = str(settings.key4_path)
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    if not args.no_persist:
+        print("提示：密钥已写入 DPAPI 缓存，仅当前 Windows 用户可解")
     prepared.schema.close()
     return 0
 
@@ -129,18 +141,50 @@ def cmd_export(args) -> int:
             raise SystemExit(f"未找到会话：{settings.only_chat}")
     print(f"待导出会话：{len(conversations)}")
 
-    resolver = MediaResolver(
-        account.root, settings.export_dir, schema, enabled=not args.no_media
-    )
+    if account.version == "4.x":
+        from .media.resolver4 import MediaResolver4
+
+        resolver = MediaResolver4(
+            account.root, settings.export_dir, schema,
+            enabled=not args.no_media, work_dir=settings.work_dir,
+        )
+    else:
+        resolver = MediaResolver(
+            account.root, settings.export_dir, schema, enabled=not args.no_media
+        )
+    state_name = "state4.json" if account.version == "4.x" else "state.json"
     exporter = Exporter(
         account, schema, settings.export_dir, resolver,
-        settings.work_dir / "state.json", incremental=args.incremental,
+        settings.work_dir / state_name, incremental=args.incremental,
     )
 
-    def progress(index: int, total: int, conv, count: int) -> None:
-        print(f"[{index}/{total}] {conv.name}：{count} 条")
+    bar = {"pct": -1}
 
-    manifest = exporter.run(conversations, progress=progress)
+    def message_progress(index: int, total: int, conv,
+                         done: int, expected: int) -> None:
+        if not sys.stdout.isatty() or not expected:
+            return
+        pct = min(100, done * 100 // expected)
+        if pct == bar["pct"]:
+            return
+        bar["pct"] = pct
+        sys.stdout.write(
+            f"\r[{index}/{total}] {conv.name}  {pct:3d}%  {done}/{expected}   "
+        )
+        sys.stdout.flush()
+
+    def progress(index: int, total: int, conv, count: int) -> None:
+        line = f"[{index}/{total}] {conv.name}：{count} 条"
+        if sys.stdout.isatty():
+            sys.stdout.write("\r" + line + " " * 24 + "\n")
+            sys.stdout.flush()
+            bar["pct"] = -1
+        else:
+            print(line)
+
+    manifest = exporter.run(
+        conversations, progress=progress, message_progress=message_progress
+    )
     write_preview(settings.export_dir)
     schema.close()
 
