@@ -101,7 +101,7 @@ def _detect_account(dir_path: Path, version: str | None) -> Account | None:
         return Account(
             wxid=dir_path.name,
             root=dir_path,
-            version="4.0",
+            version="4.x",
             msg_dbs=msg_dbs,
             media_dbs=media_dbs,
             contact_db=contact_db if contact_db.exists() else None,

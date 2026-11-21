@@ -28,7 +28,8 @@ def resolve_account(settings: Settings) -> Account:
     account = pick_account(accounts, settings.account)
     if account.version != "3.x":
         raise SystemExit(
-            f"账号 {account.wxid} 是 {account.version} 结构，当前版本只支持 3.x"
+            f"账号 {account.wxid} 是 {account.version} 结构。当前仅支持 3.x 自动导出；"
+            "微信 4.2 的密钥无法通过静态内存读取，需要动态注入，暂未启用。"
         )
     return account
 
