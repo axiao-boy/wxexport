@@ -153,6 +153,7 @@ wxexport export --full
 | `wxexport decrypt` | 只解密数据库，不导出消息 |
 | `wxexport export` | 导出 JSON/JSONL、附件和 HTML 预览页 |
 | `wxexport preview` | 启动本地 HTML 预览服务 |
+| `wxexport clean` | 删除明文库与临时索引，可用 `--keys` 清理密钥缓存、`--export` 清理导出目录 |
 
 公共参数写在子命令之后：
 
@@ -165,13 +166,13 @@ wxexport export --full
 | `--key HEX` | 手工指定数据库密钥；微信 3.x 通常为 64 位 hex |
 | `--db-dir PATH` | 直接读取已解密数据库，不再获取密钥 |
 
-`export` 额外支持 `--chat`、`--since`、`--no-media`、`--full`（以及兼容参数 `--incremental`）；`preview` 额外支持 `--port`、`--no-browser`。
+`export` 额外支持 `--chat`、`--since`、`--no-media`、`--full`（以及兼容参数 `--incremental`）；`preview` 额外支持 `--port`、`--no-browser`；`clean` 额外支持 `--keys`、`--export`、`--yes`。`clean` 默认只删除 `.wxexport` 下的明文库和媒体索引，不会动导出结果。
 
 ## 密钥相关
 
 3.x：自动模式优先按客户端版本从 `WeChatWin.dll` 读取密钥，未知版本会尝试邻域搜索。密钥验证成功后，默认以 Windows DPAPI 加密保存到 `.wxexport/key.bin`，仅当前 Windows 用户可解。
 
-4.x：每个库使用独立密钥，从当前登录的 `Weixin.exe` 进程内存采集，按库验证后以 DPAPI 保存到 `.wxexport/key4.bin`。切换账号后需要先在微信里登录目标账号，再重新运行；4.x 不支持 3.x 的 64 位 hex `--key`。首次导出 V2 格式图片时会根据账号目录后缀反推图片密钥（约 20 秒），之后缓存在 `.wxexport/image_key4.bin`。
+4.x：每个库使用独立密钥，从当前登录的 `Weixin.exe` 进程内存采集，按库验证后以 DPAPI 保存到 `.wxexport/key4.<wxid>.bin`（旧 `key4.bin` 会自动迁移）。切换账号后需要先在微信里登录目标账号，再重新运行；4.x 不支持 3.x 的 64 位 hex `--key`。首次导出 V2 格式图片时会根据账号目录后缀反推图片密钥（约 20 秒），之后缓存在 `.wxexport/image_key4.bin`。
 
 ```powershell
 # 获取密钥但不写入缓存
@@ -196,7 +197,7 @@ D:\plain-db\
       └─ ...
 ```
 
-安全提示：`wxexport keys` 会在终端显示原始密钥；不要把密钥、`.wxexport` 或导出目录提交到 Git 或发送给他人。
+安全提示：`wxexport keys` 会在终端显示原始密钥；不要把密钥、`.wxexport` 或导出目录提交到 Git 或发送给他人。明文库和导出 JSON 都未加密，导出完成或不再需要时可以运行 `wxexport clean --keys` 删除明文库与密钥缓存。
 
 ## 导出目录结构
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -54,6 +55,14 @@ def build_parser() -> argparse.ArgumentParser:
     preview = sub.add_parser("preview", parents=[_common()], help="本地预览已导出数据")
     preview.add_argument("--port", type=int, default=8765)
     preview.add_argument("--no-browser", action="store_true")
+
+    clean = sub.add_parser("clean", parents=[_common()],
+                           help="清理明文库与密钥缓存")
+    clean.add_argument("--keys", action="store_true",
+                       help="同时删除 DPAPI 密钥缓存")
+    clean.add_argument("--export", action="store_true",
+                       help="同时删除导出目录")
+    clean.add_argument("--yes", "-y", action="store_true", help="跳过确认")
     return parser
 
 
@@ -217,6 +226,8 @@ def cmd_export(args) -> int:
         "attachments_unresolved": stats["attachments_unresolved"],
     }, ensure_ascii=False, indent=2))
     print("完成。运行 `wxexport preview` 打开本地预览。")
+    print("安全提示：明文库与导出 JSON 均为未加密文件，用完后可运行 "
+          "`wxexport clean` 删除明文库（加 --keys 同时清理密钥缓存）。")
     return 0
 
 
@@ -229,6 +240,68 @@ def cmd_preview(args) -> int:
     return 0
 
 
+def cmd_clean(args) -> int:
+    work_dir = args.work_dir
+    targets = [args.work_dir / "plain", args.work_dir / "plain4"]
+    targets += sorted(work_dir.glob("media_index4_*.json"))
+    if args.keys:
+        targets += sorted(work_dir.glob("key*.bin"))
+        targets.append(work_dir / "image_key4.bin")
+    if args.export:
+        targets.append(args.out)
+    seen: set[Path] = set()
+    existing: list[Path] = []
+    for path in targets:
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if path.exists() and key not in seen:
+            seen.add(key)
+            existing.append(path)
+    if not existing:
+        print("没有可清理的内容。")
+        return 0
+
+    def size_of(path: Path) -> int:
+        if path.is_file():
+            return path.stat().st_size
+        total = 0
+        for item in path.rglob("*"):
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+        return total
+
+    print("将删除以下内容：")
+    total = 0
+    for path in existing:
+        size = size_of(path)
+        total += size
+        print(f"  {path}  ({size / 1048576:.1f} MB)")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise SystemExit("非交互环境请加 --yes 确认删除")
+        answer = input("确认删除？输入 yes 继续：").strip().lower()
+        if answer != "yes":
+            print("已取消")
+            return 0
+
+    removed = 0
+    for path in existing:
+        try:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            removed += 1
+        except OSError as exc:
+            print(f"删除失败：{path}（{exc}）", file=sys.stderr)
+    print(f"已清理 {removed} 项，释放 {total / 1048576:.1f} MB。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     handlers = {
@@ -237,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         "decrypt": cmd_decrypt,
         "export": cmd_export,
         "preview": cmd_preview,
+        "clean": cmd_clean,
     }
     return handlers[args.command](args)
 
