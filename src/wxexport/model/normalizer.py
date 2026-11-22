@@ -15,7 +15,7 @@ from ..schema.codec import (
     xml_text,
 )
 from ..schema.wechat3 import RawMessage
-from .entities import Contact, Conversation, Message
+from .entities import Attachment, Contact, Conversation, Message
 
 TYPE_MAP = {
     1: "text",
@@ -29,6 +29,9 @@ TYPE_MAP = {
     49: "app",
     50: "call",
     62: "video",
+    65: "card",
+    66: "card",
+    67: "card",
     10000: "system",
     10002: "system",
 }
@@ -38,21 +41,35 @@ APP_SUBTYPE = {
     4: "link",
     5: "link",
     6: "file",
+    7: "game",
+    8: "sticker",
+    17: "location_share",
     19: "forward",
+    24: "note",
     33: "miniprogram",
     36: "miniprogram",
     40: "link",
+    47: "redpacket",
     51: "channel",
-    53: "channel",
+    53: "solitaire",
     57: "quote",
     63: "channel",
+    68: "link",
     74: "file",
-    87: "system",
-    88: "channel",
+    87: "announcement",
+    111: "shop",
+    124: "gift",
     2000: "transfer",
     2001: "redpacket",
     2002: "redpacket",
     2003: "redpacket",
+}
+
+SYSTEM_SUBTYPE = {
+    1: "revoke",
+    4: "pat",
+    5: "invite",
+    57: "revoke",
 }
 
 TAG_RE = re.compile(r"<[^>]+>")
@@ -242,19 +259,26 @@ def normalize(raw: RawMessage, conv: Conversation, contacts: dict[str, Contact],
     if base_type == "card":
         attrs = dict(root.attrib) if root is not None else {}
         msg.type = "card"
-        msg.title = attrs.get("nickname") or "名片"
-        msg.desc = attrs.get("alias") or attrs.get("username") or ""
-        msg.raw["username"] = attrs.get("username")
+        msg.title = (attrs.get("nickname") or attrs.get("fromnickname")
+                     or "名片")
+        msg.desc = (attrs.get("openimdesc") or attrs.get("content")
+                    or attrs.get("alias") or attrs.get("username") or "")
+        msg.raw["username"] = attrs.get("username") or attrs.get("fromusername")
         return msg
 
     if base_type == "system":
         msg.type = "system"
         msg.text = _system_text(xml_text_content, content)
+        kind = _system_kind(root, raw.sub_type)
+        if kind:
+            msg.raw["system"] = kind
+        msg.reactions = _reactions_from_xml(root)
         return msg
 
     if base_type == "call":
         msg.type = "call"
-        msg.text = _clean_xml_text(content) or "通话"
+        text = xml_text(root, ".//msg") if root is not None else ""
+        msg.text = _clean_xml_text(text) or _clean_xml_text(content) or "通话"
         return msg
 
     if base_type == "app":
@@ -289,9 +313,71 @@ def _normalize_app(msg: Message, raw: RawMessage, root, content: str) -> Message
         msg.text = title or des or "[引用消息]"
         return msg
 
+    if kind == "sticker":
+        md5 = ""
+        if appmsg is not None:
+            info = appmsg.find(".//emojiinfo")
+            md5 = (xml_text(appmsg, ".//emoticonmd5")
+                   or (info.get("md5", "") if info is not None else ""))
+        msg.type = "sticker"
+        msg.raw["md5"] = md5
+        msg.attachments.append(Attachment(kind="sticker", detail=md5))
+        return msg
+
+    if kind == "location_share":
+        msg.type = "location"
+        msg.title = title or "位置共享"
+        msg.text = des or title
+        return msg
+
+    if kind == "note":
+        msg.type = "note"
+        msg.title = title or "收藏笔记"
+        msg.text = _clean_xml_text(des)
+        return msg
+
+    if kind == "solitaire":
+        msg.type = "solitaire"
+        msg.title = title
+        msg.text = des or title
+        return msg
+
+    if kind == "announcement":
+        text = ""
+        if appmsg is not None:
+            text = (xml_text(appmsg, "textannouncement")
+                    or xml_text(appmsg, "xmlpuretext"))
+        msg.type = "system"
+        msg.text = _clean_xml_text(text) or _clean_xml_text(des) or title
+        msg.raw["system"] = "announcement"
+        return msg
+
+    if kind == "forward":
+        count = re.search(r'<datalist count="(\d+)"', content or "")
+        if count:
+            msg.raw["record_count"] = int(count.group(1))
+
+    fee = ""
+    if kind in ("transfer", "redpacket") and appmsg is not None:
+        pay = appmsg.find("wcpayinfo")
+        if pay is not None:
+            fee = xml_text(pay, "feedesc")
+            msg.raw.update({
+                "feedesc": fee,
+                "transfer_id": xml_text(pay, "transferid"),
+                "transaction_id": xml_text(pay, "transcationid"),
+                "pay_subtype": _int(xml_text(pay, "paysubtype")),
+                "sendertitle": xml_text(pay, "sendertitle"),
+                "receivertitle": xml_text(pay, "receivertitle"),
+            })
+        if not title:
+            title = "微信转账" if kind == "transfer" else "微信红包"
+
     msg.type = kind
     msg.title = title
-    msg.desc = _clean_xml_text(des)
+    msg.desc = _clean_xml_text(des) or fee
+    if kind in ("transfer", "redpacket") and not msg.desc and appmsg is not None:
+        msg.desc = _clean_xml_text(xml_text(appmsg, "content"))
     if url:
         msg.raw["url"] = url
 
@@ -303,12 +389,59 @@ def _normalize_app(msg: Message, raw: RawMessage, root, content: str) -> Message
             msg.raw["attach_id"] = xml_text(attach, "attachid")
             title = title or xml_text(attach, "filename")
             msg.title = title
-        from .entities import Attachment
-
         msg.attachments.append(
             Attachment(kind="file", size=_int(msg.raw.get("size")), detail=title)
         )
     return msg
+
+
+def _system_kind(root, sub_type: int) -> str | None:
+    if root is not None:
+        tag = root.tag if isinstance(root.tag, str) else ""
+        if tag == "revokemsg":
+            return "revoke"
+        if tag in ("pat", "reaction"):
+            return tag
+        if root.find(".//revokemsg") is not None:
+            return "revoke"
+        if root.find(".//pat") is not None:
+            return "pat"
+        if tag == "sysmsg":
+            kind = root.get("type")
+            if kind in ("revoke", "pat", "invite", "reaction"):
+                return kind
+    return SYSTEM_SUBTYPE.get(sub_type)
+
+
+def _reactions_from_xml(root) -> list[dict]:
+    """从系统消息 XML 中提取表情回复（Reaction）。"""
+    if root is None:
+        return []
+    out: list[dict] = []
+    seen: set[int] = set()
+    for node in root.iter():
+        if not isinstance(node.tag, str) or node.tag != "reaction":
+            continue
+        for emoji in node.iter("emoji"):
+            seen.add(id(emoji))
+            item = _reaction_item(emoji)
+            if item:
+                out.append(item)
+    for node in root.iter():
+        if (isinstance(node.tag, str) and node.tag == "emoji"
+                and node.get("count") and id(node) not in seen):
+            item = _reaction_item(node)
+            if item:
+                out.append(item)
+    return out
+
+
+def _reaction_item(node) -> dict | None:
+    md5 = node.get("md5") or node.get("emoticonmd5") or ""
+    name = node.get("name") or node.get("text") or ""
+    if not (md5 or name):
+        return None
+    return {"md5": md5, "name": name, "count": _int(node.get("count")) or 1}
 
 
 def _system_text(xml_content: str, raw_content: str) -> str:

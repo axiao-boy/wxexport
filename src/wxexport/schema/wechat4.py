@@ -56,6 +56,10 @@ TYPE_HINTS = (
     ("<emoji", 47),
     ("<location", 48),
     ("<sysmsg", 10000),
+    ("<revokemsg", 10000),
+    ("<pat", 10000),
+    ("<reaction", 10000),
+    ("<voipmsg", 50),
     ("<img", 3),
 )
 
