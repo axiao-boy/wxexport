@@ -154,11 +154,75 @@ class MediaResolver4(MediaResolver):
         self._image_key_loaded = False
 
     # ---------- 索引 ----------
+    def _index_cache_path(self, name: str) -> Path | None:
+        if self.work_dir is None:
+            return None
+        return self.work_dir / f"media_index4_{name}.json"
+
+    @staticmethod
+    def _index_signature(base: Path) -> list:
+        """用目录数量、文件数量和最大目录 mtime 判断索引是否失效。"""
+        if not base.is_dir():
+            return ["missing"]
+        dirs = 0
+        files = 0
+        newest = 0
+        for root, dirnames, filenames in os.walk(base):
+            dirs += len(dirnames) + 1
+            files += len(filenames)
+            try:
+                newest = max(newest, os.stat(root).st_mtime_ns)
+            except OSError:
+                pass
+        return [dirs, files, newest]
+
+    def _load_index(self, name: str, base: Path, signature: list):
+        path = self._index_cache_path(name)
+        if path is None or not path.exists():
+            return None
+        try:
+            payload = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        if (
+            payload.get("version") != 1
+            or payload.get("account") != self.account_root.name
+            or payload.get("signature") != signature
+        ):
+            return None
+        return payload.get("data") or None
+
+    def _save_index(self, name: str, base: Path, signature: list,
+                    data: dict) -> None:
+        path = self._index_cache_path(name)
+        if path is None:
+            return
+        payload = {
+            "version": 1,
+            "account": self.account_root.name,
+            "signature": signature,
+            "data": data,
+        }
+        tmp = path.with_suffix(".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+            tmp.replace(path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+
     def _image_index(self) -> dict[str, list[Path]]:
         if self._images is not None:
             return self._images
         index: dict[str, list[Path]] = {}
         base = self.account_root / "msg" / "attach"
+        signature = self._index_signature(base)
+        cached = self._load_index("images", base, signature)
+        if cached is not None:
+            for md5, rels in cached.items():
+                index[md5] = [base / rel for rel in rels]
+            self._images = index
+            return index
         if base.exists():
             for path in base.rglob("*"):
                 if not path.is_file():
@@ -167,6 +231,10 @@ class MediaResolver4(MediaResolver):
                 if md5:
                     index.setdefault(md5, []).append(path)
         self._images = index
+        self._save_index("images", base, signature, {
+            md5: [p.relative_to(base).as_posix() for p in paths]
+            for md5, paths in index.items()
+        })
         return index
 
     def _video_index(self) -> dict[str, dict[str, Path]]:
@@ -174,6 +242,13 @@ class MediaResolver4(MediaResolver):
             return self._videos
         index: dict[str, dict[str, Path]] = {}
         base = self.account_root / "msg" / "video"
+        signature = self._index_signature(base)
+        cached = self._load_index("videos", base, signature)
+        if cached is not None:
+            for md5, slot in cached.items():
+                index[md5] = {key: base / rel for key, rel in slot.items()}
+            self._videos = index
+            return index
         if base.exists():
             for path in base.rglob("*"):
                 if not path.is_file():
@@ -187,6 +262,10 @@ class MediaResolver4(MediaResolver):
                 elif path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
                     slot["thumb"] = path
         self._videos = index
+        self._save_index("videos", base, signature, {
+            md5: {key: p.relative_to(base).as_posix() for key, p in slot.items()}
+            for md5, slot in index.items()
+        })
         return index
 
     def _file_index(self) -> dict[str, list[Path]]:
@@ -195,8 +274,16 @@ class MediaResolver4(MediaResolver):
         index: dict[str, list[Path]] = {}
         skip = {".dat", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
                 ".mp4", ".mov", ".mkv", ".avi"}
-        for base in (self.account_root / "msg" / "file",
-                     self.account_root / "msg" / "attach"):
+        bases = (self.account_root / "msg" / "file",
+                 self.account_root / "msg" / "attach")
+        signature = [self._index_signature(base) for base in bases]
+        cached = self._load_index("files", bases[0], signature)
+        if cached is not None:
+            for name, rels in cached.items():
+                index[name] = [self.account_root / rel for rel in rels]
+            self._files = index
+            return index
+        for base in bases:
             if not base.exists():
                 continue
             for path in base.rglob("*"):
@@ -204,6 +291,10 @@ class MediaResolver4(MediaResolver):
                     continue
                 index.setdefault(path.name.lower(), []).append(path)
         self._files = index
+        self._save_index("files", bases[0], signature, {
+            name: [p.relative_to(self.account_root).as_posix() for p in paths]
+            for name, paths in index.items()
+        })
         return index
 
     # ---------- 图片密钥 ----------
