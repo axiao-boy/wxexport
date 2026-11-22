@@ -8,7 +8,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from wxexport.cli import _export_result, _print_reason_summary, build_parser
+from wxexport.cli import (
+    _export_result,
+    _filter_conversations,
+    _print_reason_summary,
+    build_parser,
+)
+from wxexport.model.entities import Conversation
 
 
 class ExportResultTest(unittest.TestCase):
@@ -51,6 +57,41 @@ class ExportResultTest(unittest.TestCase):
     def test_parser_accepts_json_flag(self):
         args = build_parser().parse_args(["export", "--json"])
         self.assertTrue(args.json)
+
+    def test_parser_accepts_no_official_flag(self):
+        args = build_parser().parse_args(["export", "--no-official"])
+        self.assertTrue(args.no_official)
+
+
+class ConversationFilterTest(unittest.TestCase):
+    def setUp(self):
+        self.items = [
+            Conversation(id="c1", username="wxid_a", name="张三", kind="private"),
+            Conversation(id="c2", username="123@chatroom", name="测试群", kind="group"),
+            Conversation(id="c3", username="gh_abc", name="公众号", kind="official"),
+        ]
+
+    def test_no_official_removes_only_official(self):
+        result = _filter_conversations(self.items, None, True)
+        self.assertEqual([c.id for c in result], ["c1", "c2"])
+
+    def test_only_chat_matches_name_username_and_id(self):
+        self.assertEqual(
+            [c.id for c in _filter_conversations(self.items, "测试群", False)],
+            ["c2"],
+        )
+        self.assertEqual(
+            [c.id for c in _filter_conversations(self.items, "GH_ABC", False)],
+            ["c3"],
+        )
+        self.assertEqual(
+            [c.id for c in _filter_conversations(self.items, "c1", False)],
+            ["c1"],
+        )
+
+    def test_no_official_applies_before_only_chat(self):
+        result = _filter_conversations(self.items, "公众号", True)
+        self.assertEqual(result, [])
 
 
 class ReasonSummaryTest(unittest.TestCase):

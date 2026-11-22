@@ -167,7 +167,7 @@ wxexport export --full
 | `--key HEX` | 手工指定数据库密钥；微信 3.x 通常为 64 位 hex |
 | `--db-dir PATH` | 直接读取已解密数据库，不再获取密钥 |
 
-`export` 额外支持 `--chat`、`--since`、`--no-media`、`--json`、`--full`（以及兼容参数 `--incremental`）；`--chat` 会按需解密，只解密命中会话所在的消息分片，定位失败时自动回退全量。`--json` 让 stdout 只输出一个 JSON 结果（进度与提示转到 stderr），结果包含会话/消息数、附件成功/失败数及按原因汇总，便于脚本消费。`preview` 额外支持 `--port`、`--no-browser`；`clean` 额外支持 `--keys`、`--export`、`--yes`。`clean` 默认只删除 `.wxexport` 下的明文库和媒体索引，不会动导出结果。
+`export` 额外支持 `--chat`、`--since`、`--no-media`、`--no-official`、`--json`、`--full`（以及兼容参数 `--incremental`）；`--chat` 会按需解密，只解密命中会话所在的消息分片，定位失败时自动回退全量；`--no-official` 跳过公众号/服务号。`--json` 让 stdout 只输出一个 JSON 结果（进度与提示转到 stderr），结果包含会话/消息数、附件成功/失败数及按原因汇总，便于脚本消费。系统消息会额外输出 `raw.system_event`（群名/群昵称变更、撤回、编辑），撤回与编辑因本地不留存原文会标记 `original_available: false`。`preview` 额外支持 `--port`、`--no-browser`；`clean` 额外支持 `--keys`、`--export`、`--yes`。`clean` 默认只删除 `.wxexport` 下的明文库和媒体索引，不会动导出结果。
 
 ## 密钥相关
 

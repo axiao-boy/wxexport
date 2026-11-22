@@ -69,6 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true",
         help="stdout 只输出一个 JSON 结果（进度与提示转到 stderr）",
     )
+    export.add_argument(
+        "--no-official", action="store_true",
+        help="不导出公众号/服务号等 official 会话",
+    )
 
     preview = sub.add_parser("preview", parents=[_common()], help="本地预览已导出数据")
     preview.add_argument("--port", type=int, default=8765)
@@ -129,6 +133,19 @@ def _export_result(export_dir: Path, manifest: dict) -> dict:
             "attachments_partial_by_reason", {}
         ),
     }
+
+
+def _filter_conversations(conversations, only_chat: str | None,
+                          no_official: bool):
+    if no_official:
+        conversations = [c for c in conversations if c.kind != "official"]
+    if only_chat:
+        needle = only_chat.lower()
+        conversations = [
+            c for c in conversations
+            if needle in {c.name.lower(), c.username.lower(), c.id.lower()}
+        ]
+    return conversations
 
 
 def _print_reason_summary(result: dict) -> None:
@@ -215,14 +232,11 @@ def cmd_export(args) -> int:
 
     say("读取会话列表……")
     conversations = schema.conversations(since=settings.since)
-    if settings.only_chat:
-        needle = settings.only_chat.lower()
-        conversations = [
-            c for c in conversations
-            if needle in {c.name.lower(), c.username.lower(), c.id.lower()}
-        ]
-        if not conversations:
-            raise SystemExit(f"未找到会话：{settings.only_chat}")
+    conversations = _filter_conversations(
+        conversations, settings.only_chat, args.no_official
+    )
+    if settings.only_chat and not conversations:
+        raise SystemExit(f"未找到会话：{settings.only_chat}")
     say(f"待导出会话：{len(conversations)}")
 
     if account.version == "4.x":

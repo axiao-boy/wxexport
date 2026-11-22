@@ -74,6 +74,14 @@ SYSTEM_SUBTYPE = {
 
 TAG_RE = re.compile(r"<[^>]+>")
 
+GROUP_NAME_RE = re.compile(
+    r'^["“]?(?P<actor>.+?)["”]?\s*修改群名为\s*["“]?(?P<new>.+?)["”]?\s*$'
+)
+NICKNAME_RE = re.compile(
+    r'^["“]?(?P<actor>.+?)["”]?\s*(?:修改群昵称为|将群昵称修改为)\s*'
+    r'["“]?(?P<new>.+?)["”]?\s*$'
+)
+
 
 def _iso(ts: int) -> str:
     if not ts:
@@ -273,9 +281,12 @@ def normalize(raw: RawMessage, conv: Conversation, contacts: dict[str, Contact],
     if base_type == "system":
         msg.type = "system"
         msg.text = _system_text(xml_text_content, content)
-        kind = _system_kind(root, raw.sub_type)
+        kind = _system_kind(root, raw.sub_type, msg.text)
         if kind:
             msg.raw["system"] = kind
+            event = _system_event(kind, root, msg.text)
+            if event:
+                msg.raw["system_event"] = event
         msg.reactions = _reactions_from_xml(root)
         return msg
 
@@ -399,7 +410,7 @@ def _normalize_app(msg: Message, raw: RawMessage, root, content: str) -> Message
     return msg
 
 
-def _system_kind(root, sub_type: int) -> str | None:
+def _system_kind(root, sub_type: int, text: str = "") -> str | None:
     if root is not None:
         tag = root.tag if isinstance(root.tag, str) else ""
         if tag == "revokemsg":
@@ -412,9 +423,59 @@ def _system_kind(root, sub_type: int) -> str | None:
             return "pat"
         if tag == "sysmsg":
             kind = root.get("type")
-            if kind in ("revoke", "pat", "invite", "reaction"):
+            if kind in ("revoke", "pat", "invite", "reaction", "edit"):
                 return kind
+    if text:
+        if "修改群名为" in text:
+            return "group_name_change"
+        if "修改群昵称" in text or "群昵称修改为" in text:
+            return "member_nickname_change"
+        if "撤回了一条消息" in text:
+            return "revoke"
     return SYSTEM_SUBTYPE.get(sub_type)
+
+
+def _system_event(kind: str, root, text: str) -> dict | None:
+    """把系统消息还原为结构化事件；本地无留存的内容明确标注不可得。"""
+    if kind == "group_name_change":
+        match = GROUP_NAME_RE.match(text)
+        if not match:
+            return {"kind": kind}
+        return {
+            "kind": kind,
+            "actor": match.group("actor").strip(),
+            "new_name": match.group("new").strip(),
+        }
+    if kind == "member_nickname_change":
+        match = NICKNAME_RE.match(text)
+        if not match:
+            return {"kind": kind}
+        return {
+            "kind": kind,
+            "actor": match.group("actor").strip(),
+            "new_name": match.group("new").strip(),
+        }
+    if kind == "revoke":
+        event: dict = {
+            "kind": "revoke",
+            "original_available": False,
+            "note": "微信本地不保留撤回前内容",
+        }
+        if root is not None:
+            revoked_id = root.findtext(".//revokemsg/newmsgid") or ""
+            session = root.findtext(".//revokemsg/session") or ""
+            if revoked_id:
+                event["revoked_message_id"] = revoked_id
+            if session:
+                event["session"] = session
+        return event
+    if kind == "edit":
+        return {
+            "kind": "edit",
+            "original_available": False,
+            "note": "微信本地不保留编辑前内容",
+        }
+    return None
 
 
 def _reactions_from_xml(root) -> list[dict]:
