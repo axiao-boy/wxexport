@@ -20,6 +20,7 @@ import mimetypes
 import os
 import re
 import struct
+from datetime import datetime
 from pathlib import Path
 
 from Crypto.Cipher import AES
@@ -49,6 +50,10 @@ TAIL_MARKERS = (
 )
 
 ACCOUNT_SUFFIX_RE = re.compile(r"^(?P<wxid>.+)_(?P<suffix>[0-9a-f]{4})$")
+
+# 转发聊天记录附件目录：<talker_md5>/<YYYY-MM>/Rec/<hash>/{Img,F,V,Dat}
+REC_NAME_RE = re.compile(r"^(\d+)(_t)?_W$", re.IGNORECASE)
+REC_WINDOW = 3600  # 无条目数匹配时，文件时间与消息时间允许的最大偏差（秒）
 
 
 def _looks_image(data: bytes) -> bool:
@@ -152,6 +157,172 @@ class MediaResolver4(MediaResolver):
         self._image_key: bytes | None = None
         self._image_xor: int | None = None
         self._image_key_loaded = False
+        self._rec_cache: dict[str, list[tuple[int, int, Path]]] = {}
+        self._rec_used: set[Path] = set()
+
+    # ---------- 转发聊天记录附件 ----------
+    def resolve(self, message: Message, raw: RawMessage, media_dir: Path,
+                conv=None) -> None:
+        if (message.type == "forward" and self.enabled
+                and not message.attachments and conv is not None):
+            attachments = self._resolve_forward(raw, media_dir, conv)
+            if attachments:
+                message.attachments.extend(attachments)
+                for attachment in attachments:
+                    if attachment.status in ("ok", "partial"):
+                        self.stats["saved"] += 1
+                    else:
+                        self.stats["unresolved"] += 1
+                return
+        super().resolve(message, raw, media_dir, conv)
+
+    def _resolve_forward(self, raw: RawMessage, media_dir: Path,
+                         conv) -> list[Attachment]:
+        if not raw.create_time:
+            return []
+        folder = self._rec_folder(conv.username, raw.create_time,
+                                  self._record_count(raw))
+        if folder is None:
+            return []
+        self._rec_used.add(folder)
+        return self._save_rec(folder, media_dir)
+
+    @staticmethod
+    def _record_count(raw: RawMessage) -> int:
+        match = re.search(r'<datalist count="(\d+)"', raw.content or "")
+        return int(match.group(1)) if match else 0
+
+    def _rec_folders(self, talker_md5: str) -> list[tuple[int, int, Path]]:
+        """返回 (最新文件时间, 条目数, 目录)，按会话缓存。"""
+        if talker_md5 in self._rec_cache:
+            return self._rec_cache[talker_md5]
+        result: list[tuple[int, int, Path]] = []
+        base = self.account_root / "msg" / "attach" / talker_md5
+        if base.is_dir():
+            for folder in base.glob("*/Rec/*"):
+                if not folder.is_dir():
+                    continue
+                files = [p for p in folder.rglob("*") if p.is_file()]
+                if not files:
+                    continue
+                try:
+                    mtime = max(int(p.stat().st_mtime) for p in files)
+                except OSError:
+                    continue
+                result.append((mtime, self._rec_count(folder), folder))
+        self._rec_cache[talker_md5] = result
+        return result
+
+    @staticmethod
+    def _rec_count(folder: Path) -> int:
+        indices: set[int] = set()
+        img = folder / "Img"
+        if img.is_dir():
+            for path in img.iterdir():
+                match = REC_NAME_RE.match(path.name)
+                if match:
+                    indices.add(int(match.group(1)))
+        for name in ("F", "Dat"):
+            sub = folder / name
+            if sub.is_dir():
+                for entry in sub.iterdir():
+                    if entry.is_dir() and entry.name.isdigit():
+                        indices.add(int(entry.name))
+        video = folder / "V"
+        if video.is_dir():
+            for path in video.iterdir():
+                match = re.match(r"^(\d+)", path.stem)
+                if match:
+                    indices.add(int(match.group(1)))
+        return max(indices) + 1 if indices else 0
+
+    def _rec_folder(self, talker: str, created: int,
+                    expected: int) -> Path | None:
+        talker_md5 = hashlib.md5(talker.encode("utf-8")).hexdigest()
+        month = datetime.fromtimestamp(created).strftime("%Y-%m")
+        best: tuple[tuple[int, int, int], Path] | None = None
+        for mtime, count, folder in self._rec_folders(talker_md5):
+            if folder in self._rec_used:
+                continue
+            delta = abs(mtime - created)
+            exact = bool(expected) and count == expected
+            if not exact and delta > REC_WINDOW:
+                continue
+            folder_month = datetime.fromtimestamp(mtime).strftime("%Y-%m")
+            score = (0 if exact else 1, 0 if folder_month == month else 1, delta)
+            if best is None or score < best[0]:
+                best = (score, folder)
+        return best[1] if best else None
+
+    def _save_rec(self, folder: Path, media_dir: Path) -> list[Attachment]:
+        out: list[Attachment] = []
+        img = folder / "Img"
+        full: set[int] = set()
+        thumbs: dict[int, Path] = {}
+        if img.is_dir():
+            for path in sorted(img.iterdir()):
+                match = REC_NAME_RE.match(path.name)
+                if not match or not path.is_file():
+                    continue
+                index = int(match.group(1))
+                if match.group(2):
+                    thumbs[index] = path
+                else:
+                    full.add(index)
+                    attachment = self._save_rec_image(
+                        path, media_dir, f"转发记录图片 #{index + 1}"
+                    )
+                    if attachment:
+                        out.append(attachment)
+        for index, path in sorted(thumbs.items()):
+            if index in full:
+                continue
+            attachment = self._save_rec_image(
+                path, media_dir,
+                f"转发记录图片 #{index + 1}（仅缩略图）", partial=True
+            )
+            if attachment:
+                out.append(attachment)
+
+        for sub, kind in (("F", "file"), ("V", "video")):
+            base = folder / sub
+            if not base.is_dir():
+                continue
+            for path in sorted(base.rglob("*")):
+                if not path.is_file():
+                    continue
+                ext = path.suffix.lower()
+                if not ext:
+                    ext = sniff_ext(path.read_bytes()[:32]) or ".bin"
+                rel, digest, size = self._save_stream(path, ext, media_dir)
+                out.append(Attachment(
+                    kind=kind,
+                    path=rel,
+                    mime=MIME_BY_EXT.get(ext, "application/octet-stream"),
+                    size=size,
+                    sha256=digest,
+                    original=str(path),
+                    detail=path.name,
+                ))
+        return out
+
+    def _save_rec_image(self, path: Path, media_dir: Path, detail: str,
+                        partial: bool = False) -> Attachment | None:
+        decoded = decode_image_dat(path.read_bytes(), "")
+        if not decoded:
+            return None
+        data, ext = decoded
+        rel, digest, size = self._save(data, ext, media_dir)
+        return Attachment(
+            kind="image",
+            path=rel,
+            mime=MIME_BY_EXT.get(ext, "application/octet-stream"),
+            size=size,
+            sha256=digest,
+            original=str(path),
+            detail=detail,
+            status="partial" if partial else "ok",
+        )
 
     # ---------- 索引 ----------
     def _index_cache_path(self, name: str) -> Path | None:

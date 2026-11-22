@@ -252,7 +252,8 @@ class MediaResolver:
         return self._display_path(target), hex_digest, size
 
     # ---------- 主流程 ----------
-    def resolve(self, message: Message, raw: RawMessage, media_dir: Path) -> None:
+    def resolve(self, message: Message, raw: RawMessage, media_dir: Path,
+                conv=None) -> None:
         if not message.attachments:
             return
         if not self.enabled:

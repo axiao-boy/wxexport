@@ -161,7 +161,7 @@ class Exporter:
                     first_time = raw.create_time
                 last_time = raw.create_time
                 message = normalize(raw, conv, contacts, self_wxid, seq)
-                self.resolver.resolve(message, raw, media_dir)
+                self.resolver.resolve(message, raw, media_dir, conv)
                 fh.write(json.dumps(message.to_json(), ensure_ascii=False) + "\n")
                 new_count += 1
                 if (message_progress and step
