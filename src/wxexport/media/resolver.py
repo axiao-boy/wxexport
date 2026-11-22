@@ -96,19 +96,16 @@ def decode_image_dat(data: bytes, aeskey: str = "") -> tuple[bytes, str] | None:
     return None
 
 
-def decode_silk(blob: bytes) -> tuple[bytes, str]:
-    """SILK 转 WAV（依赖 pilk）；失败时保留原始 .silk。"""
-    if blob[:1] == b"\x02":
-        blob = blob[1:]
-    if not blob.startswith(b"#!SILK_V3"):
-        return blob, ".silk"
+def _silk_via_pilk(blob: bytes) -> bytes | None:
     try:
         import io
         import tempfile
         import wave
 
         import pilk  # type: ignore
-
+    except ImportError:
+        return None
+    try:
         with tempfile.TemporaryDirectory() as tmp:
             silk_path = Path(tmp) / "voice.silk"
             pcm_path = Path(tmp) / "voice.pcm"
@@ -121,9 +118,43 @@ def decode_silk(blob: bytes) -> tuple[bytes, str]:
             wav.setsampwidth(2)
             wav.setframerate(24000)
             wav.writeframes(pcm)
-        return buf.getvalue(), ".wav"
+        return buf.getvalue()
     except Exception:
+        return None
+
+
+def _silk_via_command(blob: bytes) -> bytes | None:
+    """调用外部转码命令（``WXEXPORT_SILK_CMD``，支持 {in}/{out} 占位符）。"""
+    template = os.environ.get("WXEXPORT_SILK_CMD", "").strip()
+    if not template:
+        return None
+    import shlex
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "voice.silk"
+        dst = Path(tmp) / "voice.wav"
+        src.write_bytes(blob)
+        cmd = template.replace("{in}", str(src)).replace("{out}", str(dst))
+        args = [part.strip('"') for part in shlex.split(cmd, posix=False)]
+        try:
+            subprocess.run(args, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        if dst.is_file() and dst.stat().st_size > 44:
+            return dst.read_bytes()
+    return None
+
+
+def decode_silk(blob: bytes) -> tuple[bytes, str]:
+    """SILK 转 WAV；优先 pilk，其次外部转码命令，均不可用时保留 .silk。"""
+    if blob[:1] == b"\x02":
+        blob = blob[1:]
+    if not blob.startswith(b"#!SILK_V3"):
         return blob, ".silk"
+    wav = _silk_via_pilk(blob) or _silk_via_command(blob)
+    return (wav, ".wav") if wav else (blob, ".silk")
 
 
 class MediaResolver:

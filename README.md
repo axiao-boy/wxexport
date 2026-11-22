@@ -234,6 +234,8 @@ export\
 
 `unresolved` 不一定表示程序错误：微信服务器上存在但本机未下载的图片、语音、视频或表情无法离线恢复。
 
+语音默认导出为 WAV，预览页可直接播放。若当前 Python 无法安装 `pilk`，可设置环境变量 `WXEXPORT_SILK_CMD` 指定外部转码命令，命令中用 `{in}` 和 `{out}` 表示输入 SILK 与输出 WAV 路径，例如 `silk_v3_decoder.exe {in} {out}`；未设置或执行失败时导出原始 `.silk`。
+
 部分自定义表情以 `V1MMWX` 加密封装保存在本机。当前版本会将原始数据保存为 `.v1mmwx` 并标记为 `unresolved`，不会将密文误报为可查看的 GIF；预览页可下载原始数据。明文 GIF、PNG、JPEG 等表情仍正常导出并显示为 `ok`。
 
 ## 关于杀毒软件误报

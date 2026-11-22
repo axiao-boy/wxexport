@@ -91,6 +91,7 @@
   }
   .msg.self .bubble { background: var(--self); color: var(--self-text); border-color: transparent; }
   .bubble img, .bubble video { max-width: 100%; max-height: 320px; border-radius: 4px; display: block; }
+  .bubble audio { width: 240px; max-width: 100%; display: block; margin-top: 4px; }
   .bubble .file-link { color: var(--accent); text-decoration: none; word-break: break-all; }
   .bubble .title { font-weight: 500; }
   .bubble .desc { color: var(--muted); font-size: 12px; white-space: pre-wrap; }
@@ -225,7 +226,11 @@ function renderAttachments(m) {
     if (a.kind === "image") return `<img loading="lazy" src="${esc(a.path)}" alt="图片">`;
     if (a.kind === "video" && a.status === "ok") return `<video controls preload="none" src="${esc(a.path)}"></video>`;
     if (a.kind === "video") return `<a class="file-link" href="${esc(a.path)}" target="_blank">视频缩略图</a>`;
-    if (a.kind === "voice") return `<a class="file-link" href="${esc(a.path)}">语音 ${a.duration_ms ? (a.duration_ms / 1000).toFixed(1) + "s" : ""}</a>`;
+    if (a.kind === "voice") {
+      const label = `语音 ${a.duration_ms ? (a.duration_ms / 1000).toFixed(1) + "s" : ""}`;
+      if (/\.wav$/i.test(a.path)) return `<audio controls preload="none" src="${esc(a.path)}"></audio>`;
+      return `<a class="file-link" href="${esc(a.path)}">${label}（SILK，需转码播放）</a>`;
+    }
     return `<a class="file-link" href="${esc(a.path)}" download>${esc(m.title || a.kind)}</a>`;
   }).join("");
 }
