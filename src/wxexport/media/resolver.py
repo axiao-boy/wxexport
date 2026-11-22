@@ -165,6 +165,7 @@ class MediaResolver:
         self.schema = schema
         self.enabled = enabled
         self.stats = {"saved": 0, "unresolved": 0, "skipped": 0}
+        self.reason_stats = {"unresolved": {}, "partial": {}}
 
     # ---------- 路径 ----------
     def _display_path(self, path: Path) -> str:
@@ -268,11 +269,24 @@ class MediaResolver:
                 self._resolve_one(message, attachment, raw, refs, media_dir)
             except Exception as exc:  # 单个附件失败不影响整体导出
                 attachment.status = "unresolved"
+                attachment.status_reason = attachment.status_reason or "error"
                 attachment.detail = f"{attachment.detail or ''} {exc}".strip()
-            if attachment.status in ("ok", "partial"):
-                self.stats["saved"] += 1
-            else:
-                self.stats["unresolved"] += 1
+            self._record_status(attachment)
+
+    def _record_status(self, attachment: Attachment) -> None:
+        """累计成功/失败计数，并把失败原因写入 reason_stats。"""
+        if attachment.status in ("ok", "partial"):
+            self.stats["saved"] += 1
+            if attachment.status == "partial":
+                self._bump_reason("partial", attachment.status_reason)
+            return
+        self.stats["unresolved"] += 1
+        self._bump_reason("unresolved", attachment.status_reason)
+
+    def _bump_reason(self, bucket: str, reason: str | None) -> None:
+        reason = reason or "other"
+        counts = self.reason_stats[bucket]
+        counts[reason] = counts.get(reason, 0) + 1
 
     def _resolve_one(self, message: Message, attachment: Attachment,
                      raw: RawMessage, refs: list[str], media_dir: Path) -> None:

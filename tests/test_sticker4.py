@@ -69,14 +69,52 @@ class StickerResolverTest(unittest.TestCase):
         self._touch(f"business/emoticon/Thumb/33/{MD5}.thumb", GIF)
         attachment = self._run()
         self.assertEqual(attachment.status, "partial")
+        self.assertEqual(attachment.status_reason, "thumb_only")
         self.assertIn("缩略图", attachment.detail)
 
     def test_encrypted_cache_keeps_raw_data(self):
         self._touch(f"cache/2026-11/Emoticon/33/{MD5}", ENCRYPTED)
         attachment = self._run()
         self.assertEqual(attachment.status, "unresolved")
+        self.assertEqual(attachment.status_reason, "encrypted_cache")
         self.assertIn("加密", attachment.detail)
         self.assertEqual((self.export / attachment.path).read_bytes(), ENCRYPTED)
+
+    def test_missing_cache_marks_not_downloaded(self):
+        attachment = self._run()
+        self.assertEqual(attachment.status, "unresolved")
+        self.assertEqual(attachment.status_reason, "not_downloaded")
+
+    def test_download_failure_marks_download_failed(self):
+        md5 = hashlib.md5(b"missing sticker").hexdigest()
+        self.resolver = MediaResolver4(
+            self.root, self.export, schema=None, download_stickers=True,
+        )
+        with mock.patch(
+                "wxexport.media.resolver4.urlopen",
+                side_effect=OSError("offline")), mock.patch(
+                "wxexport.media.resolver4.memory_sticker_urls",
+                return_value={}):
+            attachment = self._run(md5, {
+                "cdn_url": "https://example.com/sticker",
+            })
+        self.assertEqual(attachment.status, "unresolved")
+        self.assertEqual(attachment.status_reason, "download_failed")
+
+    def test_reason_stats_are_counted(self):
+        self._touch(f"cache/2026-11/Emoticon/33/{MD5}", ENCRYPTED)
+        self._run()
+        self.assertEqual(self.resolver.stats["unresolved"], 1)
+        self.assertEqual(
+            self.resolver.reason_stats["unresolved"].get("encrypted_cache"), 1
+        )
+
+    def test_attachment_json_keeps_reason(self):
+        attachment = Attachment(
+            kind="sticker", status="unresolved",
+            status_reason="encrypted_cache",
+        )
+        self.assertEqual(attachment.to_json()["status_reason"], "encrypted_cache")
 
     def test_cdn_url_downloads_and_validates_plaintext(self):
         md5 = hashlib.md5(GIF).hexdigest()

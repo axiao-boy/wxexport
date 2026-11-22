@@ -244,10 +244,7 @@ class MediaResolver4(MediaResolver):
             if attachments:
                 message.attachments.extend(attachments)
                 for attachment in attachments:
-                    if attachment.status in ("ok", "partial"):
-                        self.stats["saved"] += 1
-                    else:
-                        self.stats["unresolved"] += 1
+                    self._record_status(attachment)
                 return
         super().resolve(message, raw, media_dir, conv)
 
@@ -606,6 +603,7 @@ class MediaResolver4(MediaResolver):
             attachment.mime = "application/octet-stream"
             attachment.original = str(path)
             attachment.status = "unresolved"
+            attachment.status_reason = "encrypted_cache"
             detail = attachment.detail or ""
             attachment.detail = (
                 f"{detail}（4.x 表情缓存为专用加密格式，暂无法解密；已保留原始数据）"
@@ -618,8 +616,10 @@ class MediaResolver4(MediaResolver):
         attachment.mime = MIME_BY_EXT.get(ext, "image/gif")
         attachment.original = str(path)
         attachment.status = "ok"
+        attachment.status_reason = None
         if path.suffix.lower() == ".thumb":
             attachment.status = "partial"
+            attachment.status_reason = "thumb_only"
             attachment.detail = "表情缩略图（原图未缓存）"
 
     def _download_sticker(self, message: Message,
@@ -667,6 +667,7 @@ class MediaResolver4(MediaResolver):
         attachment.original = f"cdn:{md5}"
         attachment.detail = "CDN 下载的明文表情"
         attachment.status = "ok"
+        attachment.status_reason = None
         return True
 
     # ---------- 图片密钥 ----------
@@ -859,11 +860,15 @@ class MediaResolver4(MediaResolver):
                     break
             if found:
                 self._save_image(found[0], attachment, media_dir, found[1])
-                if (attachment.kind == "sticker"
-                        and attachment.status != "ok"
-                        and self._save_sticker_cdn(
-                            message, attachment, xml_md5, media_dir)):
-                    return
+                if attachment.kind == "sticker":
+                    if (attachment.status != "ok"
+                            and self._save_sticker_cdn(
+                                message, attachment, xml_md5, media_dir)):
+                        return
+                    if attachment.status != "ok":
+                        attachment.status_reason = (
+                            attachment.status_reason or "encrypted_cache"
+                        )
             else:
                 if (attachment.kind == "sticker"
                         and self._save_sticker_cdn(
@@ -871,6 +876,10 @@ class MediaResolver4(MediaResolver):
                     return
                 attachment.status = "unresolved"
                 if attachment.kind == "sticker":
+                    attachment.status_reason = (
+                        "download_failed" if self.download_stickers
+                        else "not_downloaded"
+                    )
                     attachment.detail = (
                         f"{attachment.detail or ''}（表情原图未在本地缓存中找到）"
                     ).strip()

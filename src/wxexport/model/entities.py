@@ -41,7 +41,8 @@ class Attachment:
     duration_ms: int | None = None
     width: int | None = None
     height: int | None = None
-    status: str = "ok"             # ok / unresolved / skipped
+    status: str = "ok"             # ok / partial / unresolved / skipped
+    status_reason: str | None = None  # 机器可读原因：encrypted_cache / thumb_only / not_downloaded / download_failed / error
     original: str | None = None    # 库内原始引用，便于溯源
     detail: str | None = None
 

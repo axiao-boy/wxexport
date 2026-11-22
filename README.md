@@ -6,7 +6,7 @@
 
 - **3.x**：完整支持，自动读取密钥并导出。
 - **4.x（4.2 已实测）**：支持逐库解密，以及文本、图片（含 V2 新格式）、语音、视频、文件导出；需保持目标账号登录在微信中才能从内存取密钥。
-- **4.x 表情**：会从 `business/emoticon/Persist`、`cache/*/Emoticon`、`business/emoticon/Thumb` 按 md5 查找缓存；明文表情直接导出，仅缩略图标记 `partial`。4.x 的加密表情缓存暂无法离线解密，会保留原始数据并在 `detail` 中标注 `unresolved`。
+- **4.x 表情**：会从 `business/emoticon/Persist`、`cache/*/Emoticon`、`business/emoticon/Thumb` 按 md5 查找缓存；明文表情直接导出，仅缩略图标记 `partial`。**4.x 加密表情缓存不支持离线解密**，会保留原始数据、标记 `unresolved`，并在 `status_reason` 中写明原因（如 `encrypted_cache`）。
 - **4.0 / 4.1**：目录结构相近，但未实测。
 
 ## 功能
@@ -233,6 +233,28 @@ export\
 | `partial` | 只找到缩略图，例如视频本体未下载 |
 | `unresolved` | 本机没有对应文件或无法解析，保留已有元数据与原因；已找到的加密原始数据也会保留 |
 | `skipped` | 使用了 `--no-media`，未执行附件导出 |
+
+需要机器可读的失败原因时读取 `attachments[].status_reason`：
+
+| `status_reason` | 场景 |
+| --- | --- |
+| `encrypted_cache` | 找到 4.x 本地表情缓存，但为专用加密格式，无法离线解密 |
+| `thumb_only` | 只找到表情缩略图，原图未缓存 |
+| `not_downloaded` | 本地没有缓存，且未启用 `--download-stickers` |
+| `download_failed` | 启用了 `--download-stickers`，但 CDN 地址不可用或校验失败 |
+| `error` | 解析单个附件时发生异常 |
+| `other` | 3.x 等其他未分类原因 |
+
+`manifest.json` 的 `stats` 会汇总这些原因：
+
+```json
+{
+  "attachments_ok": 120,
+  "attachments_unresolved": 8,
+  "attachments_unresolved_by_reason": {"encrypted_cache": 5, "not_downloaded": 3},
+  "attachments_partial_by_reason": {"thumb_only": 2}
+}
+```
 
 `unresolved` 不一定表示程序错误：微信服务器上存在但本机未下载的图片、语音、视频或表情无法离线恢复。
 

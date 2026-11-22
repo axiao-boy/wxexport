@@ -235,6 +235,12 @@ class Exporter:
                 **self.stats,
                 "attachments_ok": self.resolver.stats["saved"],
                 "attachments_unresolved": self.resolver.stats["unresolved"],
+                "attachments_unresolved_by_reason": dict(sorted(
+                    self.resolver.reason_stats["unresolved"].items()
+                )),
+                "attachments_partial_by_reason": dict(sorted(
+                    self.resolver.reason_stats["partial"].items()
+                )),
             },
             "conversations": [
                 {
