@@ -10,8 +10,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from wxexport.key.memory4 import version_note
 from wxexport.ops.pipeline import detect_current_accounts
-from wxexport.source.discovery import Account, choose_account
+from wxexport.source.discovery import Account, choose_account, discover
 
 
 class CliInteractionTest(unittest.TestCase):
@@ -52,6 +53,29 @@ class CliInteractionTest(unittest.TestCase):
     def test_detect_current_accounts_no_4x(self):
         accounts = [Account("wxid_a", Path("."), "3.x")]
         self.assertEqual(detect_current_accounts(accounts), set())
+
+    def test_discover_assigns_4x_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            msg = root / "wxid_x_ab20" / "db_storage" / "message" / "message_0.db"
+            msg.parent.mkdir(parents=True)
+            msg.write_bytes(b"x" * 32)
+            with mock.patch(
+                "wxexport.source.discovery.client_version4",
+                return_value="4.2.0.53",
+            ), mock.patch(
+                "wxexport.source.discovery.client_version",
+                return_value="3.9.0.0",
+            ):
+                accounts = discover(root)
+        self.assertEqual(len(accounts), 1)
+        self.assertEqual(accounts[0].version, "4.x")
+        self.assertEqual(accounts[0].client_version, "4.2.0.53")
+
+    def test_version_note(self):
+        self.assertEqual(version_note("4.2.0.53"), "")
+        self.assertIn("4.3.0.1", version_note("4.3.0.1"))
+        self.assertEqual(version_note(None), "")
 
 
 if __name__ == "__main__":

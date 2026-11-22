@@ -52,18 +52,7 @@ def _sorted_dbs(paths: list[Path]) -> list[Path]:
     return sorted(paths, key=lambda p: (_shard_key(p)[0], _shard_key(p)[1]))
 
 
-def client_version() -> str | None:
-    """从注册表读取客户端版本（仅 Windows，失败返回 None）。"""
-    if sys.platform != "win32":
-        return None
-    try:
-        import winreg
-
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Tencent\WeChat") as k:
-            install, _ = winreg.QueryValueEx(k, "InstallPath")
-    except OSError:
-        return None
-    exe = Path(install) / "WeChat.exe"
+def _file_version(exe: Path) -> str | None:
     if not exe.exists():
         return None
     try:
@@ -97,7 +86,33 @@ def client_version() -> str | None:
         return None
 
 
-def _detect_account(dir_path: Path, version: str | None) -> Account | None:
+def _install_path(subkey: str) -> Path | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            rf"Software\Tencent\{subkey}") as k:
+            install, _ = winreg.QueryValueEx(k, "InstallPath")
+    except OSError:
+        return None
+    return Path(install)
+
+
+def client_version() -> str | None:
+    """从注册表读取 3.x 客户端版本（失败返回 None）。"""
+    install = _install_path("WeChat")
+    return _file_version(install / "WeChat.exe") if install else None
+
+
+def client_version4() -> str | None:
+    """从注册表读取 4.x 客户端版本（失败返回 None）。"""
+    install = _install_path("Weixin")
+    return _file_version(install / "Weixin.exe") if install else None
+
+
+def _detect_account(dir_path: Path) -> Account | None:
     msg_dir = dir_path / "Msg"
     if (dir_path / "db_storage").is_dir():
         db_storage = dir_path / "db_storage"
@@ -146,13 +161,15 @@ def discover(root: Path) -> list[Account]:
     if not root.exists():
         return []
     accounts: list[Account] = []
-    version = client_version()
+    version3 = client_version()
+    version4 = client_version4()
     for child in sorted(root.iterdir()):
         if not child.is_dir() or child.name in {"All Users", "Applet", "WMPF"}:
             continue
-        account = _detect_account(child, version)
+        account = _detect_account(child)
         if account and account.has_data:
-            account.client_version = version
+            account.client_version = (version4 if account.version == "4.x"
+                                      else version3)
             accounts.append(account)
     return accounts
 

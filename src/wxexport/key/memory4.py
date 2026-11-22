@@ -41,6 +41,26 @@ CTX_NEED = max(CTX_FIELDS) + 4
 ITER_PATTERN = struct.pack("<I", 256000)
 
 
+# 已验证的内存 ctx 结构对应版本；其它版本仍会尝试扫描，但失败时给出明确提示
+VERIFIED_VERSIONS = {"4.2.0.53"}
+
+
+def version_note(version: str | None) -> str:
+    if version and version not in VERIFIED_VERSIONS:
+        return (f"当前微信版本 {version} 尚未验证（已验证 4.2.0.53）；"
+                "若密钥扫描失败，可能是内存结构随升级发生变化。")
+    return ""
+
+
+def _log_version(log) -> str | None:
+    from ..source.discovery import client_version4
+
+    version = client_version4()
+    if version:
+        log(f"微信 4.x 客户端版本：{version}")
+    return version
+
+
 class PROCESSENTRY32W(ctypes.Structure):
     _fields_ = [
         ("dwSize", wintypes.DWORD),
@@ -219,6 +239,7 @@ def capture_keys_multi(account_roots: list[Path],
             targets.append((account_root, dbs, found))
     if not targets:
         return result
+    version = _log_version(log)
     pids = find_pids()
     if not pids:
         log("未发现运行中的微信进程")
@@ -233,6 +254,12 @@ def capture_keys_multi(account_roots: list[Path],
             _scan_process(handle, targets, log)
         finally:
             k32.CloseHandle(handle)
+    if not any(found for found in result.values()):
+        note = version_note(version)
+        if note:
+            log(note)
+        log("未能在任何数据库首页匹配到密钥；"
+            "请确认微信已登录、数据目录正确，必要时以管理员身份运行")
     return result
 
 

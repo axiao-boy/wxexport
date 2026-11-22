@@ -387,9 +387,11 @@ def _prepare4(settings: Settings, account: Account, log=print,
                 if persist_key:
                     save_cache(key_path, keys)
             if not keys:
+                version = account.client_version or "未知"
                 raise SystemExit(
-                    "未能获取 4.x 密钥。请确认微信已登录并保持运行；"
-                    "如仍失败，请以管理员身份运行"
+                    f"未能获取 4.x 密钥（客户端版本 {version}）。"
+                    "请确认微信已登录并保持运行；如仍失败，请以管理员身份运行。"
+                    "当前仅在微信 4.2.0.53 验证，升级后内存结构变化可能导致读取失败"
                 )
             if missing and not all(
                 path.relative_to(account.root).as_posix() in keys
