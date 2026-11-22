@@ -65,6 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="强制全量重导，清理已有导出和断点")
     export.add_argument("--incremental", action="store_true",
                         help="兼容旧参数；现在默认从断点续导")
+    export.add_argument(
+        "--json", action="store_true",
+        help="stdout 只输出一个 JSON 结果（进度与提示转到 stderr）",
+    )
 
     preview = sub.add_parser("preview", parents=[_common()], help="本地预览已导出数据")
     preview.add_argument("--port", type=int, default=8765)
@@ -90,6 +94,7 @@ def _settings(args) -> Settings:
         db_dir=args.db_dir,
         emoticon_key_hex=getattr(args, "emoticon_key", None),
         emoticon_iv_hex=getattr(args, "emoticon_iv", None),
+        with_media=not getattr(args, "no_media", False),
         only_chat=getattr(args, "chat", None),
         since=_parse_since(getattr(args, "since", None)),
     )
@@ -104,6 +109,40 @@ def _parse_since(value: str | None) -> int | None:
         return int(datetime.fromisoformat(value).timestamp())
     except ValueError:
         raise SystemExit(f"无法解析日期：{value}")
+
+
+def _export_result(export_dir: Path, manifest: dict) -> dict:
+    """把 manifest 压缩成适合脚本消费的扁平结果。"""
+    stats = manifest.get("stats", {})
+    return {
+        "export_dir": str(export_dir),
+        "account": manifest.get("account", {}),
+        "generated_at": manifest.get("generated_at"),
+        "conversations": stats.get("conversations", 0),
+        "messages": stats.get("messages", 0),
+        "attachments_ok": stats.get("attachments_ok", 0),
+        "attachments_unresolved": stats.get("attachments_unresolved", 0),
+        "attachments_unresolved_by_reason": stats.get(
+            "attachments_unresolved_by_reason", {}
+        ),
+        "attachments_partial_by_reason": stats.get(
+            "attachments_partial_by_reason", {}
+        ),
+    }
+
+
+def _print_reason_summary(result: dict) -> None:
+    unresolved = result.get("attachments_unresolved_by_reason") or {}
+    partial = result.get("attachments_partial_by_reason") or {}
+    if not unresolved and not partial:
+        return
+    print("附件状态汇总：")
+    for label, counts in (("失败", unresolved), ("部分完成", partial)):
+        if not counts:
+            continue
+        print(f"  {label}：")
+        for reason, count in sorted(counts.items(), key=lambda kv: -kv[1]):
+            print(f"    {reason}: {count}")
 
 
 def cmd_detect(args) -> int:
@@ -165,11 +204,16 @@ def cmd_decrypt(args) -> int:
 def cmd_export(args) -> int:
     settings = _settings(args)
     settings.ensure_dirs()
-    prepared = prepare(settings)
+    json_mode = getattr(args, "json", False)
+
+    def say(*parts) -> None:
+        print(*parts, file=sys.stderr if json_mode else sys.stdout)
+
+    prepared = prepare(settings, log=say)
     account = prepared.account
     schema = prepared.schema
 
-    print("读取会话列表……")
+    say("读取会话列表……")
     conversations = schema.conversations(since=settings.since)
     if settings.only_chat:
         needle = settings.only_chat.lower()
@@ -179,7 +223,7 @@ def cmd_export(args) -> int:
         ]
         if not conversations:
             raise SystemExit(f"未找到会话：{settings.only_chat}")
-    print(f"待导出会话：{len(conversations)}")
+    say(f"待导出会话：{len(conversations)}")
 
     if account.version == "4.x":
         from .media.emoticon4 import ENV_IV, ENV_KEY, parse_iv, parse_key
@@ -194,7 +238,7 @@ def cmd_export(args) -> int:
         if iv_text and emoticon_iv is None:
             raise SystemExit(f"无法解析表情 IV：{iv_text}")
         if emoticon_key is None:
-            print("提示：未提供 --emoticon-key，4.x 加密表情将保留原始缓存")
+            say("提示：未提供 --emoticon-key，4.x 加密表情将保留原始缓存")
         resolver = MediaResolver4(
             account.root, settings.export_dir, schema,
             enabled=not args.no_media, work_dir=settings.work_dir,
@@ -208,9 +252,9 @@ def cmd_export(args) -> int:
     state_name = "state4.json" if account.version == "4.x" else "state.json"
     incremental = not args.full
     if args.full:
-        print("全量模式：清理已有导出后重新开始")
+        say("全量模式：清理已有导出后重新开始")
     elif (settings.export_dir / "conversations").exists():
-        print("续导模式：复用已有消息，从中断处继续（--full 强制全量）")
+        say("续导模式：复用已有消息，从中断处继续（--full 强制全量）")
     exporter = Exporter(
         account, schema, settings.export_dir, resolver,
         settings.work_dir / state_name, incremental=incremental,
@@ -220,7 +264,7 @@ def cmd_export(args) -> int:
 
     def message_progress(index: int, total: int, conv,
                          done: int, expected: int) -> None:
-        if not sys.stdout.isatty() or not expected:
+        if json_mode or not sys.stdout.isatty() or not expected:
             return
         pct = min(100, done * 100 // expected)
         if pct == bar["pct"]:
@@ -233,12 +277,12 @@ def cmd_export(args) -> int:
 
     def progress(index: int, total: int, conv, count: int) -> None:
         line = f"[{index}/{total}] {conv.name}：{count} 条"
-        if sys.stdout.isatty():
-            sys.stdout.write("\r" + line + " " * 24 + "\n")
-            sys.stdout.flush()
-            bar["pct"] = -1
-        else:
-            print(line)
+        if json_mode or not sys.stdout.isatty():
+            say(line)
+            return
+        sys.stdout.write("\r" + line + " " * 24 + "\n")
+        sys.stdout.flush()
+        bar["pct"] = -1
 
     manifest = exporter.run(
         conversations, progress=progress, message_progress=message_progress
@@ -246,14 +290,12 @@ def cmd_export(args) -> int:
     write_preview(settings.export_dir)
     schema.close()
 
-    stats = manifest["stats"]
-    print(json.dumps({
-        "export_dir": str(settings.export_dir),
-        "conversations": stats["conversations"],
-        "messages": stats["messages"],
-        "attachments_ok": stats["attachments_ok"],
-        "attachments_unresolved": stats["attachments_unresolved"],
-    }, ensure_ascii=False, indent=2))
+    result = _export_result(settings.export_dir, manifest)
+    if json_mode:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    _print_reason_summary(result)
     print("完成。运行 `wxexport preview` 打开本地预览。")
     print("安全提示：明文库与导出 JSON 均为未加密文件，用完后可运行 "
           "`wxexport clean` 删除明文库（加 --keys 同时清理密钥缓存）。")

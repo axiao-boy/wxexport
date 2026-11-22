@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import Settings
-from ..crypto import PROFILES, detect_profile, parse_key
+from ..crypto import PROFILES, detect_profile, parse_key, scan_table_names4
 from ..key import store as key_store
 from ..key.memory import find_key_from_memory
 from ..schema.wechat3 import Wechat3Schema
@@ -335,6 +336,89 @@ def decrypt_all4(settings: Settings, account: Account, keys: dict,
     return plain_root
 
 
+BASE_DBS = (
+    "db_storage/contact/contact.db",
+    "db_storage/session/session.db",
+    "db_storage/message/message_0.db",
+)
+MESSAGE_SHARD_RE = re.compile(
+    r"^db_storage/message/(?:biz_)?message_\d+\.db$"
+)
+
+
+def _base_key_rels(settings: Settings, keys: dict) -> list[str]:
+    """按需解密的基础库：联系人、会话、主消息库及附件相关库。"""
+    rels = [rel for rel in BASE_DBS if rel in keys]
+    if "db_storage/message/message_resource.db" in keys:
+        rels.append("db_storage/message/message_resource.db")
+    if settings.with_media:
+        rels.extend(
+            rel for rel in keys
+            if rel.startswith("db_storage/media/media_")
+            or rel.startswith("db_storage/message/media_")
+        )
+    return rels
+
+
+def _select_shards(account: Account, keys: dict, base: list[str],
+                   targets: set[str], scan=scan_table_names4
+                   ) -> tuple[set[str], set[str]]:
+    """返回 (需解密的库, 已定位到的表)。"""
+    selected = set(base)
+    found: set[str] = set()
+    for rel in sorted(keys):
+        if found == targets:
+            break
+        if not MESSAGE_SHARD_RE.match(rel):
+            continue
+        try:
+            aes_key = bytes.fromhex(keys[rel]["aes"])
+        except (KeyError, ValueError):
+            continue
+        hit = scan(account.root / rel, aes_key, targets - found)
+        if hit:
+            selected.add(rel)
+            found |= hit
+    return selected, found
+
+
+def decrypt_needed4(settings: Settings, account: Account, keys: dict,
+                    log=print) -> Path:
+    """``--chat`` 时只解密命中会话所在的消息分片。
+
+    先解密联系人/会话等小库，把会话名解析成 username；再只读各消息分片的
+    schema 前缀定位 ``Msg_<md5>``。任一会话无法定位时回退全量解密。
+    """
+    from ..schema.wechat4 import Wechat4Schema, _msg_table
+
+    plain_root = settings.plain4_dir
+    base = _base_key_rels(settings, keys)
+    log(f"按需解密：先解密 {len(base)} 个基础库")
+    decrypt_all4(settings, account, {rel: keys[rel] for rel in base}, log)
+
+    schema = Wechat4Schema(account, plain_root)
+    try:
+        usernames = schema.find_usernames(settings.only_chat or "")
+    finally:
+        schema.close()
+    if not usernames:
+        log(f"按需解密：未匹配到“{settings.only_chat}”，回退全量解密")
+        return decrypt_all4(settings, account, keys, log)
+
+    targets = {_msg_table(name) for name in usernames}
+    selected, found = _select_shards(account, keys, base, targets)
+    if found != targets:
+        log("按需解密：会话分片定位不完整，回退全量解密")
+        return decrypt_all4(settings, account, keys, log)
+
+    selected_keys = {rel: keys[rel] for rel in selected if rel in keys}
+    log(
+        f"按需解密：会话 {', '.join(sorted(usernames))} → "
+        f"解密 {len(selected_keys)}/{len(keys)} 个库"
+    )
+    return decrypt_all4(settings, account, selected_keys, log)
+
+
 def _prepare4(settings: Settings, account: Account, log=print,
               persist_key: bool = True) -> Prepared:
     from ..crypto import db_page1_ok
@@ -398,7 +482,11 @@ def _prepare4(settings: Settings, account: Account, log=print,
                 for path in missing
             ):
                 log("警告：部分库未取到密钥，导出可能缺少对应会话")
-        plain_root = decrypt_all4(settings, account, keys, log)
+        plain_root = (
+            decrypt_needed4(settings, account, keys, log)
+            if settings.only_chat
+            else decrypt_all4(settings, account, keys, log)
+        )
         profile_name = "wechat4-memscan"
 
     schema = Wechat4Schema(account, plain_root)

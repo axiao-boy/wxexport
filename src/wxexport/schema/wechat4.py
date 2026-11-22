@@ -325,6 +325,30 @@ class Wechat4Schema:
         result.sort(key=lambda c: c.last_time or 0, reverse=True)
         return result
 
+    def find_usernames(self, needle: str) -> list[str]:
+        """按名称 / wxid / 会话 ID 匹配会话，用于 --chat 的按需解密。"""
+        needle = (needle or "").strip().lower()
+        if not needle:
+            return []
+        contacts = self.contacts()
+        sessions = self._session_info()
+        names = set(contacts) | self._session_usernames()
+        matched: list[str] = []
+        for username in names:
+            if not username:
+                continue
+            contact = contacts.get(username)
+            name = contact.display_name if contact else (
+                sessions.get(username, {}).get("title") or username
+            )
+            if needle in {
+                name.lower(),
+                username.lower(),
+                conversation_id(username).lower(),
+            }:
+                matched.append(username)
+        return matched
+
     # ---------- 消息 ----------
     def _iter_table(self, conn: sqlite3.Connection, table: str,
                     since: int | None, shard: str) -> Iterator[RawMessage]:

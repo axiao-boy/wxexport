@@ -15,7 +15,7 @@ from Crypto.Cipher import AES
 
 from wxexport.crypto.sqlcipher4 import (
     PAGE_SIZE, RESERVE, SQLITE_MAGIC, USABLE,
-    apply_wal4, decrypt_db4, mac_ok, page1_ok,
+    apply_wal4, decrypt_db4, mac_ok, page1_ok, scan_table_names4,
 )
 
 AES_KEY = bytes(range(32))
@@ -81,6 +81,25 @@ class SQLCipher4Test(unittest.TestCase):
         self.assertEqual(data[24:32], b"testpage")
         self.assertEqual(data[PAGE_SIZE], 0x0D)
         self.assertEqual(data[PAGE_SIZE + 8:PAGE_SIZE + 16], b"payload!")
+
+    def test_scan_table_names(self):
+        name = "Msg_0123456789abcdef0123456789abcdef"
+        body = bytearray(USABLE)
+        body[:len(name)] = name.encode()
+        db = seal_page(page1_plain(), 1) + seal_page(bytes(body), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "m.db"
+            src.write_bytes(db)
+            found = scan_table_names4(src, AES_KEY, {name, "Msg_ffff"})
+        self.assertEqual(found, {name})
+
+    def test_scan_stops_before_missing_pages(self):
+        db = seal_page(page1_plain(), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "m.db"
+            src.write_bytes(db)
+            found = scan_table_names4(src, AES_KEY, {"Msg_ffff"}, max_pages=8)
+        self.assertEqual(found, set())
 
     def test_wal_commit_and_salt_boundary(self):
         base = plain_db_bytes(b"\x0d")

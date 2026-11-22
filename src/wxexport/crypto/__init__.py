@@ -20,6 +20,7 @@ from .sqlcipher4 import (
     mac_ok,
     page1_ok,
     read_wal4,
+    scan_table_names4,
 )
 
 __all__ = [
@@ -42,4 +43,5 @@ __all__ = [
     "mac_ok",
     "page1_ok",
     "read_wal4",
+    "scan_table_names4",
 ]

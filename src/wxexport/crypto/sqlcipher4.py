@@ -62,6 +62,37 @@ def db_mac_ok(src: Path, mac_key: bytes) -> bool:
         return mac_ok(mac_key, fh.read(PAGE_SIZE))
 
 
+def scan_table_names4(src: Path, aes_key: bytes, targets: set[str],
+                      max_pages: int = 512) -> set[str]:
+    """在解密后的前 ``max_pages`` 页里查找 sqlite_master 中的表名。
+
+    4.x 的会话与消息分片之间没有外部映射，只能读分片的 schema。完整解密大分片
+    成本高，这里只解密前缀页并搜索表名，供 ``--chat`` 的按需解密使用。
+    """
+    if len(aes_key) != 32 or not targets:
+        return set()
+    remaining = {name.encode("utf-8"): name for name in targets}
+    found: set[str] = set()
+    with src.open("rb") as fh:
+        for page_no in range(1, max_pages + 1):
+            page = fh.read(PAGE_SIZE)
+            if len(page) < PAGE_SIZE:
+                break
+            ciphertext = page[16:USABLE] if page_no == 1 else page[:USABLE]
+            iv = page[USABLE:USABLE + 16]
+            try:
+                plain = AES.new(aes_key, AES.MODE_CBC, iv).decrypt(ciphertext)
+            except ValueError:
+                break
+            for raw, name in list(remaining.items()):
+                if raw in plain:
+                    found.add(name)
+                    del remaining[raw]
+            if not remaining:
+                break
+    return found
+
+
 WAL_MAGIC = (0x377F0682, 0x377F0683)
 
 
