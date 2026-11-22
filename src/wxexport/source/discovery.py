@@ -166,11 +166,16 @@ def _account_label(account: Account) -> str:
     return label
 
 
-def choose_account(accounts: list[Account]) -> Account:
+def choose_account(accounts: list[Account],
+                   marks: set[str] | None = None) -> Account:
     """在终端里按序号选择账号。"""
+    marks = marks or set()
     print("发现多个微信账号：")
     for index, account in enumerate(accounts, 1):
-        print(f"  {index}. {_account_label(account)}")
+        label = _account_label(account)
+        if account.wxid in marks:
+            label += "  [当前登录]"
+        print(f"  {index}. {label}")
     while True:
         try:
             raw = input(

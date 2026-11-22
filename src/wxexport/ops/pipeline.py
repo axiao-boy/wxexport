@@ -63,6 +63,23 @@ def _auto_logged_in4(accounts: list[Account], settings: Settings, log,
     return best
 
 
+def detect_current_accounts(accounts: list[Account], log=None) -> set[str]:
+    """返回当前登录（可从进程内存取到密钥）的 4.x 账号 wxid。"""
+    candidates = [account for account in accounts if account.version == "4.x"]
+    if not candidates:
+        return set()
+    from ..key.memory4 import capture_keys_multi
+
+    captured = capture_keys_multi(
+        [account.root for account in candidates],
+        log or (lambda _message: None),
+    )
+    return {
+        account.wxid for account in candidates
+        if captured.get(account.root)
+    }
+
+
 def resolve_account(settings: Settings, log=print,
                     persist_key: bool = True) -> Account:
     accounts = discover(settings.wechat_root)

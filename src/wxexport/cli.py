@@ -9,7 +9,7 @@ from pathlib import Path
 from .config import Settings, default_export_dir, default_wechat_root, default_work_dir
 from .export import Exporter
 from .media import MediaResolver
-from .ops.pipeline import prepare, resolve_account
+from .ops.pipeline import detect_current_accounts, prepare, resolve_account
 from .preview import serve, write_preview
 from .source.discovery import choose_account, discover, pick_account
 
@@ -90,13 +90,24 @@ def cmd_detect(args) -> int:
         account = pick_account(accounts, args.account)
         print(json.dumps(account.summary(), ensure_ascii=False, indent=2))
         return 0
+    marks: set[str] = set()
+    if len(accounts) > 1:
+        print("正在识别当前登录的 4.x 账号……", file=sys.stderr)
+        marks = detect_current_accounts(accounts)
+        if not marks:
+            print("未识别到当前登录账号（微信可能未运行）", file=sys.stderr)
     if len(accounts) > 1 and sys.stdin.isatty():
-        account = choose_account(accounts)
-        print(json.dumps(account.summary(), ensure_ascii=False, indent=2))
+        account = choose_account(accounts, marks)
+        info = account.summary()
+        if account.wxid in marks:
+            info["current"] = True
+        print(json.dumps(info, ensure_ascii=False, indent=2))
         print(f"\n后续命令可加 --account {account.wxid}，或省略 --account 交互选择。")
         return 0
     for account in accounts:
         info = account.summary()
+        if account.wxid in marks:
+            info["current"] = True
         print(json.dumps(info, ensure_ascii=False, indent=2))
     return 0
 
