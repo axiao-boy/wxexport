@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -225,6 +227,7 @@ def decrypt_all4(settings: Settings, account: Account, keys: dict,
             marker = {}
 
     total = len(keys)
+    tasks: list[dict] = []
     for index, rel in enumerate(sorted(keys), 1):
         src = account.root / rel
         if not src.exists():
@@ -253,20 +256,16 @@ def decrypt_all4(settings: Settings, account: Account, keys: dict,
         except (KeyError, ValueError):
             log(f"[{index}/{total}] 密钥格式异常，跳过 {rel}")
             continue
-        log(f"[{index}/{total}] 解密 {rel}")
-        show_bar = log is print and sys.stdout.isatty()
+        tasks.append({
+            "index": index, "rel": rel, "src": src, "dst": dst,
+            "stat": stat, "wal": wal_stat and wal or None, "wal_stat": wal_stat,
+            "aes_key": aes_key, "mac_key": mac_key,
+        })
 
-        def tick(done: int, pages: int, _rel: str = rel) -> None:
-            if show_bar:
-                sys.stdout.write(f"\r  解密 {_rel}  {done * 100 // pages:3d}%")
-                sys.stdout.flush()
-
-        report = decrypt_db4(
-            src, dst, aes_key, mac_key, progress=tick, wal=wal_stat and wal or None
-        )
-        if show_bar:
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+    def record(task: dict, report: dict) -> None:
+        rel = task["rel"]
+        stat = task["stat"]
+        wal_stat = task["wal_stat"]
         if report.get("wal_frames"):
             log(
                 f"  合并 WAL：{report['wal_frames']} 帧，"
@@ -281,6 +280,47 @@ def decrypt_all4(settings: Settings, account: Account, keys: dict,
         }
         if report["bad_pages"]:
             log(f"  警告：{len(report['bad_pages'])} 个坏页")
+
+    workers = min(4, os.cpu_count() or 1, len(tasks))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(
+                    decrypt_db4, task["src"], task["dst"], task["aes_key"],
+                    task["mac_key"], True, None, task["wal"],
+                ): task
+                for task in tasks
+            }
+            done = 0
+            for future in as_completed(futures):
+                task = futures[future]
+                done += 1
+                try:
+                    report = future.result()
+                except Exception as exc:
+                    log(f"[{done}/{total}] 解密失败 {task['rel']}：{exc}")
+                    raise
+                log(f"[{done}/{total}] 已解密 {task['rel']}")
+                record(task, report)
+    else:
+        for task in tasks:
+            rel = task["rel"]
+            log(f"[{task['index']}/{total}] 解密 {rel}")
+            show_bar = log is print and sys.stdout.isatty()
+
+            def tick(done: int, pages: int, _rel: str = rel) -> None:
+                if show_bar:
+                    sys.stdout.write(f"\r  解密 {_rel}  {done * 100 // pages:3d}%")
+                    sys.stdout.flush()
+
+            report = decrypt_db4(
+                task["src"], task["dst"], task["aes_key"], task["mac_key"],
+                progress=tick, wal=task["wal"],
+            )
+            if show_bar:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+            record(task, report)
 
     marker_path.parent.mkdir(parents=True, exist_ok=True)
     marker_path.write_text(json.dumps(marker, indent=2), "utf-8")
