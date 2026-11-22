@@ -6,8 +6,10 @@
 - 视频：``msg/video/<YYYY-MM>/<md5>.mp4`` 与 ``<md5>_thumb.jpg``（明文）；
 - 文件：``msg/file/<YYYY-MM>/<原始文件名>``（明文）。
 
-V2 图片的 AES key 由 ``md5(str(uin) + wxid)[:16]`` 派生，uin 不在库内，
-首次使用时按目录名里的 ``md5(uin)[:4]`` 后缀反推并缓存到工作目录。
+V2 图片的 AES key 由 ``md5(str(uin) + wxid)[:16]`` 派生，uin 不在库内。
+优先从 ``%APPDATA%/Tencent/xwechat/net/kvcomm/key_<uin>_*`` 文件名读取，
+再用目录名里的 ``md5(uin)[:4]`` 后缀和图片样本校验；失败才回退暴力反推。
+密钥缓存到工作目录。
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 import re
 import struct
 from pathlib import Path
@@ -108,6 +111,30 @@ def _md5_of_name(name: str) -> str | None:
     if len(stem) == 32 and all(ch in HEX for ch in stem):
         return stem
     return None
+
+
+def uin_candidates() -> list[int]:
+    """从 WeChat 4.x 的 kvcomm 缓存文件名里读取本机登录过的 uin。
+
+    文件形如 ``key_1879941103_4065599541_..._ready.statistic``，按修改时间
+    倒序返回，最近登录的账号排在前面。
+    """
+    base = Path(os.environ.get("APPDATA", "")) / "Tencent" / "xwechat" / "net" / "kvcomm"
+    if not base.is_dir():
+        return []
+    found: dict[int, float] = {}
+    for path in base.glob("key_*"):
+        match = re.match(r"key_(\d+)_", path.name)
+        if not match:
+            continue
+        try:
+            value = int(match.group(1))
+            mtime = path.stat().st_mtime
+        except (ValueError, OSError):
+            continue
+        if value > 0:
+            found[value] = max(found.get(value, 0), mtime)
+    return [uin for uin, _ in sorted(found.items(), key=lambda kv: -kv[1])]
 
 
 class MediaResolver4(MediaResolver):
@@ -245,25 +272,38 @@ class MediaResolver4(MediaResolver):
         wxid = match.group("wxid")
         suffix = match.group("suffix")
         xor_key = _xor_key_from_tail(data)
-        if xor_key is None:
-            return
 
-        self.log(f"正在推导 4.x 图片密钥（账号后缀 {suffix}）……")
-        for uin in range(xor_key, 1 << 32, 256):
+        def try_uin(uin: int) -> bytes | None:
             if not hashlib.md5(str(uin).encode()).hexdigest().startswith(suffix):
-                continue
+                return None
             aes_key = hashlib.md5(
                 (str(uin) + wxid).encode()
             ).hexdigest()[:16].encode()
             try:
                 if _looks_image(AES.new(aes_key, AES.MODE_ECB).decrypt(sample)):
-                    self._image_key = aes_key
-                    self._image_xor = xor_key
-                    self._save_image_key(uin, wxid, aes_key, xor_key)
-                    self.log(f"已获取 4.x 图片密钥（uin={uin}）")
-                    return
+                    return aes_key
             except ValueError:
-                continue
+                pass
+            return None
+
+        for uin in uin_candidates():
+            aes_key = try_uin(uin)
+            if aes_key:
+                self._image_key = aes_key
+                self._image_xor = xor_key
+                self._save_image_key(uin, wxid, aes_key, xor_key)
+                self.log(f"已从 WeChat 缓存识别 uin={uin}，取得 4.x 图片密钥")
+                return
+
+        self.log(f"正在推导 4.x 图片密钥（账号后缀 {suffix}）……")
+        for uin in range(xor_key, 1 << 32, 256):
+            aes_key = try_uin(uin)
+            if aes_key:
+                self._image_key = aes_key
+                self._image_xor = xor_key
+                self._save_image_key(uin, wxid, aes_key, xor_key)
+                self.log(f"已获取 4.x 图片密钥（uin={uin}）")
+                return
 
     # ---------- 选择 ----------
     @staticmethod
