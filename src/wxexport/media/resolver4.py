@@ -22,6 +22,8 @@ import re
 import struct
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 from Crypto.Cipher import AES
 
@@ -146,15 +148,83 @@ def uin_candidates() -> list[int]:
     return [uin for uin, _ in sorted(found.items(), key=lambda kv: -kv[1])]
 
 
+CDN_URL_RE = re.compile(
+    rb"https?://[A-Za-z0-9_./:?&=%+~,\-]{20,2048}"
+)
+MAX_STICKER_SIZE = 64 * 1024 * 1024
+
+
+def memory_sticker_urls() -> dict[str, list[str]]:
+    """从运行中的微信进程读取表情临时 CDN 地址，按明文 MD5 分组。"""
+    from ..key import memory4
+
+    result: dict[str, list[str]] = {}
+    for pid in memory4.find_pids(("Weixin.exe",)):
+        handle = memory4.k32.OpenProcess(
+            memory4.PROCESS_QUERY_INFORMATION | memory4.PROCESS_VM_READ,
+            False, pid,
+        )
+        if not handle:
+            continue
+        try:
+            for base, size in memory4._regions(handle):
+                if size > 256 * 1024 * 1024:
+                    continue
+                data = memory4._read(handle, base, size)
+                if not data:
+                    continue
+                for match in CDN_URL_RE.finditer(data):
+                    url = match.group().decode("ascii", "ignore")
+                    try:
+                        parsed = urlsplit(url)
+                        md5 = parse_qs(parsed.query).get("m", [""])[0].lower()
+                    except ValueError:
+                        continue
+                    if ("stodownload" not in parsed.path
+                            or not re.fullmatch(r"[0-9a-f]{32}", md5)):
+                        continue
+                    urls = result.setdefault(md5, [])
+                    if url not in urls:
+                        urls.append(url)
+        finally:
+            memory4.k32.CloseHandle(handle)
+    return result
+
+
+def fetch_sticker(url: str, expected_md5: str = "",
+                  expected_size: int | None = None,
+                  timeout: int = 15) -> tuple[bytes, str] | None:
+    """下载并校验 CDN 表情；仅接受常见图片格式及匹配的明文 MD5。"""
+    if urlsplit(url).scheme not in ("http", "https"):
+        return None
+    request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(request, timeout=timeout) as response:
+        data = response.read(MAX_STICKER_SIZE + 1)
+    if not data or len(data) > MAX_STICKER_SIZE:
+        return None
+    if expected_size is not None and len(data) != expected_size:
+        return None
+    if (len(expected_md5) == 32
+            and hashlib.md5(data).hexdigest() != expected_md5.lower()):
+        return None
+    ext = sniff_ext(data)
+    if ext not in STICKER_EXT:
+        return None
+    return data, ext
+
+
 class MediaResolver4(MediaResolver):
     """在 3.x 路径解析器基础上，按 4.x 目录规则查找附件。"""
 
     def __init__(self, account_root: Path, export_root: Path, schema,
                  enabled: bool = True, work_dir: Path | None = None,
-                 log=None):
+                 log=None, download_stickers: bool = False):
         super().__init__(account_root, export_root, schema, enabled)
         self.work_dir = work_dir
         self.log = log or (lambda _msg: None)
+        self.download_stickers = download_stickers
+        self._memory_cdn_urls: dict[str, list[str]] | None = None
+        self._sticker_downloads: dict[str, tuple[bytes, str] | None] = {}
         self._images: dict[str, list[Path]] | None = None
         self._videos: dict[str, dict[str, Path]] | None = None
         self._files: dict[str, list[Path]] | None = None
@@ -552,6 +622,53 @@ class MediaResolver4(MediaResolver):
             attachment.status = "partial"
             attachment.detail = "表情缩略图（原图未缓存）"
 
+    def _download_sticker(self, message: Message,
+                          md5: str) -> tuple[bytes, str] | None:
+        if not self.download_stickers:
+            return None
+        if md5 in self._sticker_downloads:
+            return self._sticker_downloads[md5]
+        expected_size = message.raw.get("size")
+        if not isinstance(expected_size, int):
+            expected_size = None
+
+        def attempt(urls: list[str]) -> tuple[bytes, str] | None:
+            for url in urls:
+                try:
+                    decoded = fetch_sticker(url, md5, expected_size)
+                except Exception:
+                    continue
+                if decoded:
+                    return decoded
+            return None
+
+        direct = str(message.raw.get("cdn_url") or "").strip()
+        decoded = attempt([direct]) if direct else None
+        if decoded is None:
+            if self._memory_cdn_urls is None:
+                try:
+                    self._memory_cdn_urls = memory_sticker_urls()
+                except Exception:
+                    self._memory_cdn_urls = {}
+            decoded = attempt(self._memory_cdn_urls.get(md5, []))
+        self._sticker_downloads[md5] = decoded
+        return decoded
+
+    def _save_sticker_cdn(self, message: Message, attachment: Attachment,
+                          md5: str, media_dir: Path) -> bool:
+        decoded = self._download_sticker(message, md5)
+        if decoded is None:
+            return False
+        data, ext = decoded
+        attachment.path, attachment.sha256, attachment.size = self._save(
+            data, ext, media_dir
+        )
+        attachment.mime = MIME_BY_EXT.get(ext, "image/gif")
+        attachment.original = f"cdn:{md5}"
+        attachment.detail = "CDN 下载的明文表情"
+        attachment.status = "ok"
+        return True
+
     # ---------- 图片密钥 ----------
     @property
     def _image_key_path(self) -> Path | None:
@@ -724,6 +841,10 @@ class MediaResolver4(MediaResolver):
                 sticker = self._sticker_index().get(xml_md5)
                 if sticker is not None:
                     self._save_sticker(sticker, attachment, media_dir)
+                    if attachment.status != "ok":
+                        self._save_sticker_cdn(
+                            message, attachment, xml_md5, media_dir
+                        )
                     return
             candidates: list[str] = []
             resource = self._resource_hash(message)
@@ -738,7 +859,16 @@ class MediaResolver4(MediaResolver):
                     break
             if found:
                 self._save_image(found[0], attachment, media_dir, found[1])
+                if (attachment.kind == "sticker"
+                        and attachment.status != "ok"
+                        and self._save_sticker_cdn(
+                            message, attachment, xml_md5, media_dir)):
+                    return
             else:
+                if (attachment.kind == "sticker"
+                        and self._save_sticker_cdn(
+                            message, attachment, xml_md5, media_dir)):
+                    return
                 attachment.status = "unresolved"
                 if attachment.kind == "sticker":
                     attachment.detail = (

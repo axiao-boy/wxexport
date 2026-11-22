@@ -242,7 +242,11 @@ def normalize(raw: RawMessage, conv: Conversation, contacts: dict[str, Contact],
     if base_type == "sticker":
         msg.type = "sticker"
         attrs = xml_attrs(root, ".//emoji") if root is not None else {}
-        msg.raw["md5"] = attrs.get("md5")
+        msg.raw.update({
+            "md5": attrs.get("md5"),
+            "cdn_url": attrs.get("cdnurl") or attrs.get("encrypturl"),
+            "size": _int(attrs.get("len")),
+        })
         from .entities import Attachment
 
         msg.attachments.append(Attachment(kind="sticker", detail=attrs.get("md5") or ""))

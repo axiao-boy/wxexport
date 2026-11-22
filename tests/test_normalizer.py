@@ -55,6 +55,18 @@ class NormalizerTest(unittest.TestCase):
         self.assertEqual(msg.raw["md5"], "abc123")
         self.assertEqual(msg.attachments[0].kind, "sticker")
 
+    def test_sticker_keeps_cdn_metadata(self):
+        xml = (
+            '<msg><emoji md5="abc123" len="17363" '
+            'cdnurl="https://example.com/sticker?a=1&amp;b=2" /></msg>'
+        )
+        msg = norm(47, 0, xml)
+        self.assertEqual(msg.raw["md5"], "abc123")
+        self.assertEqual(msg.raw["size"], 17363)
+        self.assertEqual(
+            msg.raw["cdn_url"], "https://example.com/sticker?a=1&b=2"
+        )
+
     def test_announcement_text(self):
         xml = (
             "<msg><appmsg><type>87</type>"

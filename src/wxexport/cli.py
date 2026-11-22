@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--chat", help="只导出指定会话（名称 / wxid / 会话 ID）")
     export.add_argument("--since", help="起始日期，如 2024-01-01")
     export.add_argument("--no-media", action="store_true", help="不导出附件")
+    export.add_argument(
+        "--download-stickers", action="store_true",
+        help="4.x 本地表情不可用时，从 CDN 下载明文并校验 MD5（需要联网）",
+    )
     export.add_argument("--full", action="store_true",
                         help="强制全量重导，清理已有导出和断点")
     export.add_argument("--incremental", action="store_true",
@@ -171,6 +175,7 @@ def cmd_export(args) -> int:
         resolver = MediaResolver4(
             account.root, settings.export_dir, schema,
             enabled=not args.no_media, work_dir=settings.work_dir,
+            download_stickers=args.download_stickers,
         )
     else:
         resolver = MediaResolver(
