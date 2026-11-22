@@ -223,7 +223,7 @@ function renderAttachments(m) {
       const raw = a.path ? ` <a href="${esc(a.path)}" target="_blank">原始数据</a>` : "";
       return `<div class="unresolved">[${esc(a.kind)} 未解析]${detail}${raw}</div>`;
     }
-    if (a.kind === "image") return `<img loading="lazy" src="${esc(a.path)}" alt="图片">`;
+    if (a.kind === "image" || a.kind === "sticker") return `<img loading="lazy" src="${esc(a.path)}" alt="${esc(a.kind === "sticker" ? "表情" : "图片")}">`;
     if (a.kind === "video" && a.status === "ok") return `<video controls preload="none" src="${esc(a.path)}"></video>`;
     if (a.kind === "video") return `<a class="file-link" href="${esc(a.path)}" target="_blank">视频缩略图</a>`;
     if (a.kind === "voice") {

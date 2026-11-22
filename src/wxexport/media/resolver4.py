@@ -55,6 +55,10 @@ ACCOUNT_SUFFIX_RE = re.compile(r"^(?P<wxid>.+)_(?P<suffix>[0-9a-f]{4})$")
 REC_NAME_RE = re.compile(r"^(\d+)(_t)?_W$", re.IGNORECASE)
 REC_WINDOW = 3600  # 无条目数匹配时，文件时间与消息时间允许的最大偏差（秒）
 
+# 表情缓存：cache/<月>/Emoticon/<xx>/<md5>、
+# business/emoticon/{Persist,Thumb}/<xx>/<md5>[.thumb]
+STICKER_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+
 
 def _looks_image(data: bytes) -> bool:
     if sniff_ext(data):
@@ -159,6 +163,7 @@ class MediaResolver4(MediaResolver):
         self._image_key_loaded = False
         self._rec_cache: dict[str, list[tuple[int, int, Path]]] = {}
         self._rec_used: set[Path] = set()
+        self._stickers: dict[str, Path] | None = None
 
     # ---------- 转发聊天记录附件 ----------
     def resolve(self, message: Message, raw: RawMessage, media_dir: Path,
@@ -468,6 +473,85 @@ class MediaResolver4(MediaResolver):
         })
         return index
 
+    # ---------- 表情缓存 ----------
+    def _sticker_dirs(self) -> list[Path]:
+        return [
+            self.account_root / "business" / "emoticon" / "Persist",
+            self.account_root / "cache",
+            self.account_root / "business" / "emoticon" / "Thumb",
+        ]
+
+    def _sticker_index(self) -> dict[str, Path]:
+        """按表情 md5 索引本地缓存，优先原图，其次 cache，最后缩略图。"""
+        if self._stickers is not None:
+            return self._stickers
+        index: dict[str, Path] = {}
+        bases = self._sticker_dirs()
+        signature = [self._index_signature(base) for base in bases]
+        cached = self._load_index("stickers", self.account_root, signature)
+        if cached is not None:
+            for md5, rel in cached.items():
+                index[md5] = self.account_root / rel
+            self._stickers = index
+            return index
+        for base in bases:
+            if not base.is_dir():
+                continue
+            for path in base.rglob("*"):
+                if not path.is_file():
+                    continue
+                if base.name == "cache" and "Emoticon" not in path.parts:
+                    continue
+                name = path.name
+                if name.lower().endswith(".thumb"):
+                    name = name[:-6]
+                md5 = name.lower()
+                if len(md5) == 32 and all(ch in HEX for ch in md5):
+                    index.setdefault(md5, path)
+        self._stickers = index
+        self._save_index("stickers", self.account_root, signature, {
+            md5: path.relative_to(self.account_root).as_posix()
+            for md5, path in index.items()
+        })
+        return index
+
+    @staticmethod
+    def _decode_sticker(data: bytes) -> tuple[bytes, str] | None:
+        ext = sniff_ext(data)
+        if ext:
+            return data, ext
+        decoded = decode_image_dat(data)
+        if decoded and decoded[1] in STICKER_EXT:
+            return decoded
+        return None
+
+    def _save_sticker(self, path: Path, attachment: Attachment,
+                      media_dir: Path) -> None:
+        data = path.read_bytes()
+        decoded = self._decode_sticker(data)
+        if not decoded:
+            attachment.path, attachment.sha256, attachment.size = self._save(
+                data, ".bin", media_dir
+            )
+            attachment.mime = "application/octet-stream"
+            attachment.original = str(path)
+            attachment.status = "unresolved"
+            detail = attachment.detail or ""
+            attachment.detail = (
+                f"{detail}（4.x 表情缓存为专用加密格式，暂无法解密；已保留原始数据）"
+            ).strip()
+            return
+        data, ext = decoded
+        attachment.path, attachment.sha256, attachment.size = self._save(
+            data, ext, media_dir
+        )
+        attachment.mime = MIME_BY_EXT.get(ext, "image/gif")
+        attachment.original = str(path)
+        attachment.status = "ok"
+        if path.suffix.lower() == ".thumb":
+            attachment.status = "partial"
+            attachment.detail = "表情缩略图（原图未缓存）"
+
     # ---------- 图片密钥 ----------
     @property
     def _image_key_path(self) -> Path | None:
@@ -636,6 +720,11 @@ class MediaResolver4(MediaResolver):
                 or attachment.detail
                 or ""
             ).strip().lower()
+            if attachment.kind == "sticker" and len(xml_md5) == 32:
+                sticker = self._sticker_index().get(xml_md5)
+                if sticker is not None:
+                    self._save_sticker(sticker, attachment, media_dir)
+                    return
             candidates: list[str] = []
             resource = self._resource_hash(message)
             if resource:

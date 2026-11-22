@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from wxexport.media.resolver4 import MediaResolver4
+from wxexport.model.entities import Attachment, Message
+from wxexport.schema.wechat3 import RawMessage
+
+MD5 = "337ba97c8dfee800fa6b88e624edd205"
+GIF = b"GIF89a" + b"\x00" * 40
+ENCRYPTED = b"\xaa" * 64
+
+
+class StickerResolverTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "account"
+        self.export = Path(self.tmp.name) / "export"
+        self.media = self.export / "conversations" / "c_x" / "media"
+        self.resolver = MediaResolver4(self.root, self.export, schema=None)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _touch(self, rel: str, data: bytes) -> Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def _run(self) -> Attachment:
+        raw = RawMessage(
+            local_id=1, server_id=2, type=47, sub_type=8, is_sender=0,
+            create_time=1756000000, content="", compress=None, extra=None,
+            shard="message_0.db",
+        )
+        attachment = Attachment(kind="sticker", detail=MD5)
+        message = Message(
+            id="m1", conversation_id="c_x", seq=1, server_id=2,
+            sender={"username": "wxid_a"}, type="sticker", raw_type=47,
+            created_at="2025-08-24T00:00:00+08:00",
+            attachments=[attachment], raw={"md5": MD5},
+        )
+        self.resolver.resolve(message, raw, self.media)
+        return attachment
+
+    def test_persist_plaintext_is_exported(self):
+        self._touch(f"business/emoticon/Persist/33/{MD5}", GIF)
+        attachment = self._run()
+        self.assertEqual(attachment.status, "ok")
+        self.assertEqual((self.export / attachment.path).read_bytes(), GIF)
+
+    def test_cache_plaintext_is_exported(self):
+        self._touch(f"cache/2026-11/Emoticon/33/{MD5}", GIF)
+        attachment = self._run()
+        self.assertEqual(attachment.status, "ok")
+        self.assertEqual((self.export / attachment.path).read_bytes(), GIF)
+
+    def test_thumb_only_is_partial(self):
+        self._touch(f"business/emoticon/Thumb/33/{MD5}.thumb", GIF)
+        attachment = self._run()
+        self.assertEqual(attachment.status, "partial")
+        self.assertIn("缩略图", attachment.detail)
+
+    def test_encrypted_cache_keeps_raw_data(self):
+        self._touch(f"cache/2026-11/Emoticon/33/{MD5}", ENCRYPTED)
+        attachment = self._run()
+        self.assertEqual(attachment.status, "unresolved")
+        self.assertIn("加密", attachment.detail)
+        self.assertEqual((self.export / attachment.path).read_bytes(), ENCRYPTED)
+
+
+if __name__ == "__main__":
+    unittest.main()
