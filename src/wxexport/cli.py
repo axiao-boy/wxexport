@@ -110,7 +110,7 @@ def cmd_keys(args) -> int:
     if prepared.key_hex:
         info["key"] = prepared.key_hex
     elif prepared.account.version == "4.x":
-        info["keys_file"] = str(settings.key4_path)
+        info["keys_file"] = str(settings.key4_path_for(account.wxid))
     print(json.dumps(info, ensure_ascii=False, indent=2))
     if not args.no_persist:
         print("提示：密钥已写入 DPAPI 缓存，仅当前 Windows 用户可解")

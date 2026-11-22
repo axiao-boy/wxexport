@@ -59,7 +59,7 @@ def _auto_logged_in4(accounts: list[Account], settings: Settings, log,
         return None
     log(f"已自动选择当前登录账号：{best.wxid}")
     if persist_key and captured.get(best.root):
-        save_cache(settings.key4_path, captured[best.root])
+        save_cache(settings.key4_path_for(best.wxid), captured[best.root])
     return best
 
 
@@ -291,7 +291,12 @@ def _prepare4(settings: Settings, account: Account, log=print,
         plain_root = settings.db_dir
         profile_name = "external"
     else:
-        cached = load_cache(settings.key4_path)
+        key_path = settings.key4_path_for(account.wxid)
+        cached = load_cache(key_path)
+        migrated = False
+        if not cached and settings.key4_path.exists():
+            cached = load_cache(settings.key4_path)
+            migrated = bool(cached)
         keys: dict = {}
         for rel, info in cached.items():
             src = account.root / rel
@@ -314,6 +319,8 @@ def _prepare4(settings: Settings, account: Account, log=print,
             if path.relative_to(account.root).as_posix() not in keys
         ]
         if keys and not missing:
+            if migrated and persist_key:
+                save_cache(key_path, keys)
             log(f"使用缓存的 4.x 逐库密钥（{len(keys)} 个库）")
         else:
             log("正在扫描微信进程内存获取 4.x 逐库密钥……")
@@ -321,7 +328,7 @@ def _prepare4(settings: Settings, account: Account, log=print,
             if captured:
                 keys.update(captured)
                 if persist_key:
-                    save_cache(settings.key4_path, keys)
+                    save_cache(key_path, keys)
             if not keys:
                 raise SystemExit(
                     "未能获取 4.x 密钥。请确认微信已登录并保持运行；"

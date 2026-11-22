@@ -58,5 +58,10 @@ class Settings:
 
     @property
     def key4_path(self) -> Path:
-        """4.x 逐库密钥缓存。"""
+        """旧版 4.x 逐库密钥缓存（兼容读取）。"""
         return self.work_dir / "key4.bin"
+
+    def key4_path_for(self, wxid: str) -> Path:
+        """按账号隔离的 4.x 逐库密钥缓存。"""
+        safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in wxid)
+        return self.work_dir / f"key4.{safe}.bin"
