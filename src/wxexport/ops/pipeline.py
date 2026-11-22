@@ -214,12 +214,18 @@ def decrypt_all4(settings: Settings, account: Account, keys: dict,
             continue
         dst = plain_root / rel
         stat = src.stat()
+        wal = src.parent / (src.name + "-wal")
+        wal_stat = wal.stat() if wal.is_file() else None
         record = marker.get(rel)
         if (
             dst.exists()
             and record
             and record.get("size") == stat.st_size
             and record.get("mtime") == int(stat.st_mtime)
+            and record.get("wal_size") == (wal_stat.st_size if wal_stat else None)
+            and record.get("wal_mtime") == (
+                int(wal_stat.st_mtime) if wal_stat else None
+            )
         ):
             log(f"[{index}/{total}] 跳过（已解密） {rel}")
             continue
@@ -238,13 +244,22 @@ def decrypt_all4(settings: Settings, account: Account, keys: dict,
                 sys.stdout.write(f"\r  解密 {_rel}  {done * 100 // pages:3d}%")
                 sys.stdout.flush()
 
-        report = decrypt_db4(src, dst, aes_key, mac_key, progress=tick)
+        report = decrypt_db4(
+            src, dst, aes_key, mac_key, progress=tick, wal=wal_stat and wal or None
+        )
         if show_bar:
             sys.stdout.write("\n")
             sys.stdout.flush()
+        if report.get("wal_frames"):
+            log(
+                f"  合并 WAL：{report['wal_frames']} 帧，"
+                f"{report['wal_pages']} 页"
+            )
         marker[rel] = {
             "size": stat.st_size,
             "mtime": int(stat.st_mtime),
+            "wal_size": wal_stat.st_size if wal_stat else None,
+            "wal_mtime": int(wal_stat.st_mtime) if wal_stat else None,
             "bad_pages": len(report["bad_pages"]),
         }
         if report["bad_pages"]:

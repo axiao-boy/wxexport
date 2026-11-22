@@ -62,11 +62,117 @@ def db_mac_ok(src: Path, mac_key: bytes) -> bool:
         return mac_ok(mac_key, fh.read(PAGE_SIZE))
 
 
+WAL_MAGIC = (0x377F0682, 0x377F0683)
+
+
+def _decrypt_wal_page(page: bytes, aes_key: bytes, page_no: int) -> bytes:
+    iv = page[USABLE:USABLE + 16]
+    if page_no == 1:
+        plain = AES.new(aes_key, AES.MODE_CBC, iv).decrypt(page[16:USABLE])
+        return SQLITE_MAGIC + plain + b"\x00" * RESERVE
+    plain = AES.new(aes_key, AES.MODE_CBC, iv).decrypt(page[:USABLE])
+    return plain + b"\x00" * RESERVE
+
+
+def read_wal4(wal: Path, aes_key: bytes, mac_key: bytes | None = None,
+              verify: bool = True) -> dict:
+    """解析并解密 SQLCipher WAL，返回已提交的帧。
+
+    WAL 头与帧头是明文，帧内页数据与主库使用同一套密钥。返回的 ``frames``
+    已按提交顺序排列，并截断到最后一个提交帧。
+    """
+    data = wal.read_bytes()
+    if len(data) < 32:
+        return {"frames": [], "frames_total": 0, "pages": 0,
+                "bad_pages": [], "tail": 0}
+    magic, _version, page_size, _ckpt, salt1, salt2, _c1, _c2 = struct.unpack(
+        ">IIIIIIII", data[:32]
+    )
+    if magic not in WAL_MAGIC or page_size != PAGE_SIZE:
+        raise Decrypt4Error(
+            f"{wal.name} WAL 头不支持（magic={magic:#x}, page_size={page_size}）"
+        )
+
+    frames: list[tuple[int, int, bytes]] = []
+    bad_pages: list[int] = []
+    offset = 32
+    total = 0
+    frame_salt: tuple[int, int] | None = None
+    while offset + 24 + PAGE_SIZE <= len(data):
+        page_no, commit, fs1, fs2, _fc1, _fc2 = struct.unpack(
+            ">IIIIII", data[offset:offset + 24]
+        )
+        if frame_salt is None:
+            frame_salt = (fs1, fs2)
+        elif (fs1, fs2) != frame_salt:
+            break  # 进入下一轮 WAL 或旧帧，忽略后续
+        if page_no == 0:
+            break
+        page = data[offset + 24:offset + 24 + PAGE_SIZE]
+        total += 1
+        if verify and mac_key and not mac_ok(mac_key, page, page_no):
+            bad_pages.append(page_no)
+            break
+        try:
+            plain = _decrypt_wal_page(page, aes_key, page_no)
+        except ValueError:
+            bad_pages.append(page_no)
+            break
+        frames.append((page_no, commit, plain))
+        offset += 24 + PAGE_SIZE
+
+    last_commit = -1
+    for index, (_page_no, commit, _plain) in enumerate(frames):
+        if commit:
+            last_commit = index
+    applied = frames[:last_commit + 1] if last_commit >= 0 else []
+    pages = max((commit for _p, commit, _d in applied), default=0)
+    return {
+        "frames": applied,
+        "frames_total": total,
+        "pages": pages,
+        "bad_pages": bad_pages,
+        "tail": len(data) - offset,
+    }
+
+
+def apply_wal4(dst: Path, wal: Path, aes_key: bytes,
+               mac_key: bytes | None = None, verify: bool = True) -> dict:
+    """把 WAL 中已提交的页合并进已解密的数据库副本。"""
+    info = read_wal4(wal, aes_key, mac_key, verify)
+    frames = info["frames"]
+    if not frames:
+        return {**info, "db_size": 0}
+
+    latest: dict[int, bytes] = {}
+    db_size = 0
+    for page_no, commit, plain in frames:
+        latest[page_no] = plain
+        if commit:
+            db_size = commit
+    if db_size <= 0:
+        return {**info, "db_size": 0}
+
+    data = bytearray(dst.read_bytes())
+    need = db_size * PAGE_SIZE
+    if len(data) < need:
+        data += b"\x00" * (need - len(data))
+    for page_no, plain in latest.items():
+        start = (page_no - 1) * PAGE_SIZE
+        if start >= need:
+            continue
+        data[start:start + PAGE_SIZE] = plain
+    del data[need:]
+    dst.write_bytes(bytes(data))
+    return {**info, "db_size": db_size}
+
+
 def decrypt_db4(src: Path, dst: Path, aes_key: bytes, mac_key: bytes | None = None,
-                verify: bool = True, progress=None) -> dict:
+                verify: bool = True, progress=None, wal: Path | None = None) -> dict:
     """逐页解密 4.x 数据库，返回页数、坏页等统计。
 
     ``progress(done, total)`` 会在解密过程中按约 1% 的间隔回调，用于命令行进度。
+    若提供 ``wal``，会在写出主库后把 WAL 中已提交的页合并进来。
     """
     if len(aes_key) != 32:
         raise Decrypt4Error(f"AES key 应为 32 字节，实际 {len(aes_key)}")
@@ -101,10 +207,18 @@ def decrypt_db4(src: Path, dst: Path, aes_key: bytes, mac_key: bytes | None = No
 
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(bytes(out))
-    return {
+    result = {
         "db": src.name,
         "pages": pages,
         "bytes": len(out),
         "bad_pages": bad_pages,
         "src_bytes": len(data),
+        "wal_frames": 0,
+        "wal_pages": 0,
     }
+    if wal is not None and wal.is_file() and wal.stat().st_size > 32:
+        info = apply_wal4(dst, wal, aes_key, mac_key, verify)
+        result["wal_frames"] = info["frames_total"]
+        result["wal_pages"] = info["db_size"]
+        result["bad_pages"] = bad_pages + info.get("bad_pages", [])
+    return result

@@ -13,11 +13,13 @@ from .sqlcipher4 import (
     PAGE_SIZE as PAGE4_SIZE,
     RESERVE as RESERVE4,
     Decrypt4Error,
+    apply_wal4,
     db_mac_ok,
     db_page1_ok,
     decrypt_db4,
     mac_ok,
     page1_ok,
+    read_wal4,
 )
 
 __all__ = [
@@ -33,9 +35,11 @@ __all__ = [
     "PAGE4_SIZE",
     "RESERVE4",
     "Decrypt4Error",
+    "apply_wal4",
     "db_mac_ok",
     "db_page1_ok",
     "decrypt_db4",
     "mac_ok",
     "page1_ok",
+    "read_wal4",
 ]
