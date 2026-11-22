@@ -153,17 +153,15 @@ def apply_wal4(dst: Path, wal: Path, aes_key: bytes,
     if db_size <= 0:
         return {**info, "db_size": 0}
 
-    data = bytearray(dst.read_bytes())
     need = db_size * PAGE_SIZE
-    if len(data) < need:
-        data += b"\x00" * (need - len(data))
-    for page_no, plain in latest.items():
-        start = (page_no - 1) * PAGE_SIZE
-        if start >= need:
-            continue
-        data[start:start + PAGE_SIZE] = plain
-    del data[need:]
-    dst.write_bytes(bytes(data))
+    with dst.open("r+b") as handle:
+        for page_no, plain in latest.items():
+            start = (page_no - 1) * PAGE_SIZE
+            if start >= need:
+                continue
+            handle.seek(start)
+            handle.write(plain)
+        handle.truncate(need)
     return {**info, "db_size": db_size}
 
 
@@ -176,43 +174,45 @@ def decrypt_db4(src: Path, dst: Path, aes_key: bytes, mac_key: bytes | None = No
     """
     if len(aes_key) != 32:
         raise Decrypt4Error(f"AES key 应为 32 字节，实际 {len(aes_key)}")
-    data = src.read_bytes()
-    pages = len(data) // PAGE_SIZE
+    src_bytes = src.stat().st_size
+    pages = src_bytes // PAGE_SIZE
     if pages == 0:
         raise Decrypt4Error(f"{src.name} 过小，不是有效数据库")
-    if len(data) % PAGE_SIZE:
+    if src_bytes % PAGE_SIZE:
         pages += 1
 
-    out = bytearray()
     bad_pages: list[int] = []
     step = max(1, pages // 100)
-    for index in range(pages):
-        page_no = index + 1
-        page = data[index * PAGE_SIZE:(index + 1) * PAGE_SIZE]
-        if len(page) < PAGE_SIZE:
-            page = page + b"\x00" * (PAGE_SIZE - len(page))
-        ciphertext = page[16:USABLE] if page_no == 1 else page[:USABLE]
-        iv = page[USABLE:USABLE + 16]
-        if verify and mac_key and not mac_ok(mac_key, page, page_no):
-            bad_pages.append(page_no)
-        try:
-            plain = AES.new(aes_key, AES.MODE_CBC, iv).decrypt(ciphertext)
-        except ValueError:
-            bad_pages.append(page_no)
-            plain = b"\x00" * len(ciphertext)
-        out += (SQLITE_MAGIC + plain) if page_no == 1 else plain
-        out += b"\x00" * RESERVE
-        if progress and (index % step == 0 or page_no == pages):
-            progress(page_no, pages)
-
+    written = 0
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_bytes(bytes(out))
+    with src.open("rb") as reader, dst.open("wb") as writer:
+        for index in range(pages):
+            page_no = index + 1
+            page = reader.read(PAGE_SIZE)
+            if len(page) < PAGE_SIZE:
+                page += b"\x00" * (PAGE_SIZE - len(page))
+            ciphertext = page[16:USABLE] if page_no == 1 else page[:USABLE]
+            iv = page[USABLE:USABLE + 16]
+            if verify and mac_key and not mac_ok(mac_key, page, page_no):
+                bad_pages.append(page_no)
+            try:
+                plain = AES.new(aes_key, AES.MODE_CBC, iv).decrypt(ciphertext)
+            except ValueError:
+                bad_pages.append(page_no)
+                plain = b"\x00" * len(ciphertext)
+            chunk = (SQLITE_MAGIC + plain) if page_no == 1 else plain
+            chunk += b"\x00" * RESERVE
+            writer.write(chunk)
+            written += len(chunk)
+            if progress and (index % step == 0 or page_no == pages):
+                progress(page_no, pages)
+
     result = {
         "db": src.name,
         "pages": pages,
-        "bytes": len(out),
+        "bytes": written,
         "bad_pages": bad_pages,
-        "src_bytes": len(data),
+        "src_bytes": src_bytes,
         "wal_frames": 0,
         "wal_pages": 0,
     }
