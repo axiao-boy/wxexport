@@ -29,6 +29,7 @@ from Crypto.Cipher import AES
 
 from ..model.entities import Attachment, Message
 from ..schema.wechat3 import RawMessage
+from . import emoticon4
 from .resolver import (
     IMAGE_MAGIC,
     MIME_BY_EXT,
@@ -218,11 +219,17 @@ class MediaResolver4(MediaResolver):
 
     def __init__(self, account_root: Path, export_root: Path, schema,
                  enabled: bool = True, work_dir: Path | None = None,
-                 log=None, download_stickers: bool = False):
+                 log=None, download_stickers: bool = False,
+                 emoticon_key: bytes | None = None,
+                 emoticon_iv: bytes | None = None):
         super().__init__(account_root, export_root, schema, enabled)
         self.work_dir = work_dir
         self.log = log or (lambda _msg: None)
         self.download_stickers = download_stickers
+        self._emoticon_key = emoticon_key
+        self._emoticon_iv = emoticon_iv or emoticon4.DEFAULT_IV
+        self._emoticon_loaded = emoticon_key is not None
+        self._emoticon_persist = emoticon_key is not None
         self._memory_cdn_urls: dict[str, list[str]] | None = None
         self._sticker_downloads: dict[str, tuple[bytes, str] | None] = {}
         self._images: dict[str, list[Path]] | None = None
@@ -582,20 +589,44 @@ class MediaResolver4(MediaResolver):
         })
         return index
 
-    @staticmethod
-    def _decode_sticker(data: bytes) -> tuple[bytes, str] | None:
+    def _load_emoticon_key(self) -> None:
+        """加载表情缓存密钥：显式注入 > DPAPI 缓存。"""
+        if self._emoticon_loaded:
+            if self._emoticon_persist:
+                emoticon4.save_cached(
+                    self.work_dir, self.account_root.name,
+                    self._emoticon_key, self._emoticon_iv,
+                )
+                self._emoticon_persist = False
+            return
+        self._emoticon_loaded = True
+        cached = emoticon4.load_cached(self.work_dir, self.account_root.name)
+        if cached:
+            self._emoticon_key, self._emoticon_iv = cached
+
+    def _decode_sticker(self, data: bytes,
+                        md5: str | None = None
+                        ) -> tuple[bytes, str, bool] | None:
+        """返回 (明文, 扩展名, 是否离线解密)。"""
         ext = sniff_ext(data)
         if ext:
-            return data, ext
+            return data, ext, False
         decoded = decode_image_dat(data)
         if decoded and decoded[1] in STICKER_EXT:
-            return decoded
+            return decoded[0], decoded[1], False
+        self._load_emoticon_key()
+        if self._emoticon_key is not None:
+            result = emoticon4.decrypt_sticker(
+                data, self._emoticon_key, self._emoticon_iv, md5
+            )
+            if result:
+                return result[0], result[1], True
         return None
 
     def _save_sticker(self, path: Path, attachment: Attachment,
-                      media_dir: Path) -> None:
+                      media_dir: Path, md5: str | None = None) -> None:
         data = path.read_bytes()
-        decoded = self._decode_sticker(data)
+        decoded = self._decode_sticker(data, md5)
         if not decoded:
             attachment.path, attachment.sha256, attachment.size = self._save(
                 data, ".bin", media_dir
@@ -606,10 +637,11 @@ class MediaResolver4(MediaResolver):
             attachment.status_reason = "encrypted_cache"
             detail = attachment.detail or ""
             attachment.detail = (
-                f"{detail}（4.x 表情缓存为专用加密格式，暂无法解密；已保留原始数据）"
+                f"{detail}（4.x 表情缓存为专用加密格式；提供 --emoticon-key "
+                "后可离线解密；已保留原始数据）"
             ).strip()
             return
-        data, ext = decoded
+        data, ext, decrypted = decoded
         attachment.path, attachment.sha256, attachment.size = self._save(
             data, ext, media_dir
         )
@@ -621,6 +653,8 @@ class MediaResolver4(MediaResolver):
             attachment.status = "partial"
             attachment.status_reason = "thumb_only"
             attachment.detail = "表情缩略图（原图未缓存）"
+        elif decrypted:
+            attachment.detail = "本地缓存离线解密"
 
     def _download_sticker(self, message: Message,
                           md5: str) -> tuple[bytes, str] | None:
@@ -841,7 +875,7 @@ class MediaResolver4(MediaResolver):
             if attachment.kind == "sticker" and len(xml_md5) == 32:
                 sticker = self._sticker_index().get(xml_md5)
                 if sticker is not None:
-                    self._save_sticker(sticker, attachment, media_dir)
+                    self._save_sticker(sticker, attachment, media_dir, xml_md5)
                     if attachment.status != "ok":
                         self._save_sticker_cdn(
                             message, attachment, xml_md5, media_dir

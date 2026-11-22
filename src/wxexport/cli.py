@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 from datetime import datetime
@@ -51,6 +52,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--download-stickers", action="store_true",
         help="4.x 本地表情不可用时，从 CDN 下载明文并校验 MD5（需要联网）",
     )
+    export.add_argument(
+        "--emoticon-key",
+        help="4.x 表情缓存离线解密密钥（hex，16/24/32 字节；"
+             "也可用环境变量 WXEXPORT_EMOTICON_KEY）",
+    )
+    export.add_argument(
+        "--emoticon-iv",
+        help="4.x 表情缓存 CBC IV（hex，16 字节；默认全 0）",
+    )
     export.add_argument("--full", action="store_true",
                         help="强制全量重导，清理已有导出和断点")
     export.add_argument("--incremental", action="store_true",
@@ -78,6 +88,8 @@ def _settings(args) -> Settings:
         account=args.account,
         key_hex=args.key_hex,
         db_dir=args.db_dir,
+        emoticon_key_hex=getattr(args, "emoticon_key", None),
+        emoticon_iv_hex=getattr(args, "emoticon_iv", None),
         only_chat=getattr(args, "chat", None),
         since=_parse_since(getattr(args, "since", None)),
     )
@@ -170,12 +182,24 @@ def cmd_export(args) -> int:
     print(f"待导出会话：{len(conversations)}")
 
     if account.version == "4.x":
+        from .media.emoticon4 import ENV_IV, ENV_KEY, parse_iv, parse_key
         from .media.resolver4 import MediaResolver4
 
+        key_text = settings.emoticon_key_hex or os.environ.get(ENV_KEY)
+        emoticon_key = parse_key(key_text)
+        if key_text and emoticon_key is None:
+            raise SystemExit(f"无法解析表情密钥：{key_text}")
+        iv_text = settings.emoticon_iv_hex or os.environ.get(ENV_IV)
+        emoticon_iv = parse_iv(iv_text)
+        if iv_text and emoticon_iv is None:
+            raise SystemExit(f"无法解析表情 IV：{iv_text}")
+        if emoticon_key is None:
+            print("提示：未提供 --emoticon-key，4.x 加密表情将保留原始缓存")
         resolver = MediaResolver4(
             account.root, settings.export_dir, schema,
             enabled=not args.no_media, work_dir=settings.work_dir,
             download_stickers=args.download_stickers,
+            emoticon_key=emoticon_key, emoticon_iv=emoticon_iv,
         )
     else:
         resolver = MediaResolver(
@@ -252,6 +276,7 @@ def cmd_clean(args) -> int:
     if args.keys:
         targets += sorted(work_dir.glob("key*.bin"))
         targets.append(work_dir / "image_key4.bin")
+        targets.append(work_dir / "emoticon_key4.bin")
     if args.export:
         targets.append(args.out)
     seen: set[Path] = set()

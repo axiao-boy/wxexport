@@ -6,7 +6,7 @@
 
 - **3.x**：完整支持，自动读取密钥并导出。
 - **4.x（4.2 已实测）**：支持逐库解密，以及文本、图片（含 V2 新格式）、语音、视频、文件导出；需保持目标账号登录在微信中才能从内存取密钥。
-- **4.x 表情**：会从 `business/emoticon/Persist`、`cache/*/Emoticon`、`business/emoticon/Thumb` 按 md5 查找缓存；明文表情直接导出，仅缩略图标记 `partial`。**4.x 加密表情缓存不支持离线解密**，会保留原始数据、标记 `unresolved`，并在 `status_reason` 中写明原因（如 `encrypted_cache`）。
+- **4.x 表情**：会从 `business/emoticon/Persist`、`cache/*/Emoticon`、`business/emoticon/Thumb` 按 md5 查找缓存；明文表情直接导出，仅缩略图标记 `partial`。加密缓存默认无法离线解密，会保留原始数据、标记 `unresolved`，并在 `status_reason` 中写明原因（如 `encrypted_cache`）；若已获得缓存密钥，可用 `--emoticon-key`（或环境变量 `WXEXPORT_EMOTICON_KEY`）离线解密，结果需通过 PKCS#7、图片魔数与明文 MD5 校验。
 - **4.0 / 4.1**：目录结构相近，但未实测。
 
 ## 功能
@@ -217,6 +217,7 @@ export\
 ├─ key.bin                    # 3.x DPAPI 密钥缓存
 ├─ key4.<wxid>.bin            # 4.x 逐库 DPAPI 密钥缓存
 ├─ image_key4.bin             # 4.x V2 图片密钥缓存
+├─ emoticon_key4.bin          # 4.x 表情缓存密钥（--emoticon-key 注入后）
 ├─ state.json                 # 3.x 增量导出状态
 ├─ state4.json                # 4.x 增量导出状态
 ├─ plain\                     # 3.x 解密后的数据库
@@ -238,7 +239,7 @@ export\
 
 | `status_reason` | 场景 |
 | --- | --- |
-| `encrypted_cache` | 找到 4.x 本地表情缓存，但为专用加密格式，无法离线解密 |
+| `encrypted_cache` | 找到 4.x 本地表情缓存，但为专用加密格式；未提供 `--emoticon-key` 或密钥校验失败 |
 | `thumb_only` | 只找到表情缩略图，原图未缓存 |
 | `not_downloaded` | 本地没有缓存，且未启用 `--download-stickers` |
 | `download_failed` | 启用了 `--download-stickers`，但 CDN 地址不可用或校验失败 |

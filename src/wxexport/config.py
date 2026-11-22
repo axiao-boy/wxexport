@@ -38,6 +38,8 @@ class Settings:
     account: str | None = None
     key_hex: str | None = None
     db_dir: Path | None = None
+    emoticon_key_hex: str | None = None
+    emoticon_iv_hex: str | None = None
     with_media: bool = True
     only_chat: str | None = None
     since: int | None = None
