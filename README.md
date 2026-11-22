@@ -43,7 +43,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-安装后可直接使用 `wxexport` 命令。依赖为 `pycryptodome`、`lz4` 和 `zstandard`；SILK 转 WAV 还需要 `pilk`，它在 Python 3.14 及以上暂无可用轮子，因此这些版本会自动跳过安装并导出原始 `.silk`。
+安装后可直接使用 `wxexport` 命令。核心依赖为 `pycryptodome`、`lz4` 和 `zstandard`。SILK 语音转 WAV 需要可选的 `pilk`，可执行 `pip install "wxexport[voice]"` 安装；它目前在 Python 3.14 及以上暂无可用轮子，未安装时会自动导出原始 `.silk`。
 
 也可以不安装包，直接在项目根目录运行：
 

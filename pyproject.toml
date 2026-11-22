@@ -12,10 +12,12 @@ authors = [{ name = "axiao-boy" }]
 keywords = ["wechat", "export", "json", "backup"]
 dependencies = [
     "pycryptodome>=3.19",
-    "pilk>=0.2; python_version < '3.14'",
     "lz4>=4.3",
     "zstandard>=0.22",
 ]
+
+[project.optional-dependencies]
+voice = ["pilk>=0.2; python_version < '3.14'"]
 
 [project.urls]
 Homepage = "https://github.com/axiao-boy/wxexport"
