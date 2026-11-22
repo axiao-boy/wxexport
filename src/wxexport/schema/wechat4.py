@@ -413,24 +413,26 @@ class Wechat4Schema:
         return match.group(0).decode("ascii").lower() if match else None
 
     def voice_blob(self, raw: RawMessage) -> bytes | None:
-        """4.x 语音数据存在 db_storage/message/media_0.db 的 VoiceInfo 表。"""
-        src = self.account.root / "db_storage" / "message" / "media_0.db"
-        conn = self._db(src)
-        if conn is None:
-            return None
-        queries = [
-            ("SELECT voice_data FROM VoiceInfo "
-             "WHERE local_id=? AND create_time=?", (raw.local_id, raw.create_time)),
-            ("SELECT voice_data FROM VoiceInfo WHERE svr_id=?",
-             (raw.server_id,)),
-            ("SELECT voice_data FROM VoiceInfo WHERE local_id=?",
-             (raw.local_id,)),
-        ]
-        for sql, args in queries:
-            try:
-                row = conn.execute(sql, args).fetchone()
-            except sqlite3.Error:
-                return None
-            if row and row[0]:
-                return bytes(row[0])
+        """4.x 语音数据在 db_storage/message/media_*.db 的 VoiceInfo 表。"""
+        media_dir = self.account.root / "db_storage" / "message"
+        for src in sorted(media_dir.glob("media_*.db")):
+            conn = self._db(src)
+            if conn is None or not _table_exists(conn, "VoiceInfo"):
+                continue
+            queries = [
+                ("SELECT voice_data FROM VoiceInfo "
+                 "WHERE local_id=? AND create_time=?",
+                 (raw.local_id, raw.create_time)),
+                ("SELECT voice_data FROM VoiceInfo WHERE svr_id=?",
+                 (raw.server_id,)),
+                ("SELECT voice_data FROM VoiceInfo WHERE local_id=?",
+                 (raw.local_id,)),
+            ]
+            for sql, args in queries:
+                try:
+                    row = conn.execute(sql, args).fetchone()
+                except sqlite3.Error:
+                    break
+                if row and row[0]:
+                    return bytes(row[0])
         return None
