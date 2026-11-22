@@ -45,41 +45,51 @@ class Exporter:
             json.dumps(self.state, ensure_ascii=False, indent=2), "utf-8"
         )
 
-    def _resume_point(self, path: Path) -> tuple[int, int | None, int | None]:
-        """返回 (已完成行数, 最后消息时间, 最后 local_id)。
-
-        崩溃可能留下不完整的尾行，这里会先截断，再从实际文件恢复进度，
-        不依赖可能落后的状态文件。
-        """
-        if not path.exists() or path.stat().st_size == 0:
-            return 0, None, None
+    def _truncate_tail(self, path: Path) -> None:
+        """截断崩溃留下的不完整尾行。"""
         with path.open("rb+") as fh:
             fh.seek(0, 2)
             size = fh.tell()
+            if size == 0:
+                return
             fh.seek(size - 1)
-            if fh.read(1) != b"\n":
-                cut = -1
-                pos = size
-                while pos > 0 and cut < 0:
-                    step = min(1 << 16, pos)
-                    fh.seek(pos - step)
-                    idx = fh.read(step).rfind(b"\n")
-                    if idx >= 0:
-                        cut = pos - step + idx + 1
-                    pos -= step
-                fh.truncate(max(cut, 0))
+            if fh.read(1) == b"\n":
+                return
+            cut = 0
+            pos = size
+            while pos > 0:
+                step = min(1 << 16, pos)
+                pos -= step
+                fh.seek(pos)
+                idx = fh.read(step).rfind(b"\n")
+                if idx >= 0:
+                    cut = pos + idx + 1
+                    break
+            fh.truncate(cut)
 
-        count = 0
-        last_line = b""
+    def _last_line(self, path: Path) -> bytes:
+        """从文件末尾向前读，只取最后一行。"""
         with path.open("rb") as fh:
-            for line in fh:
-                if line.strip():
-                    count += 1
-                    last_line = line
-        if not last_line:
-            return 0, None, None
+            fh.seek(0, 2)
+            pos = fh.tell()
+            buf = b""
+            while pos > 0:
+                step = min(1 << 16, pos)
+                pos -= step
+                fh.seek(pos)
+                buf = fh.read(step) + buf
+                stripped = buf.rstrip(b"\n")
+                idx = stripped.rfind(b"\n")
+                if idx >= 0:
+                    return stripped[idx + 1:]
+                if pos == 0:
+                    return stripped
+        return b""
+
+    @staticmethod
+    def _parse_tail(path: Path, line: bytes) -> tuple[int | None, int | None]:
         try:
-            item = json.loads(last_line)
+            item = json.loads(line)
             created = item.get("created_at")
             timestamp = (
                 int(datetime.fromisoformat(created).timestamp()) if created else None
@@ -89,7 +99,45 @@ class Exporter:
             raise ValueError(
                 f"{path} 末尾内容无法解析，请使用 --full 重新导出"
             ) from exc
+        return timestamp, local_id
+
+    def _scan_all(self, path: Path) -> tuple[int, int | None, int | None]:
+        """逐行扫描整个文件，作为状态缺失时的兜底。"""
+        count = 0
+        last_line = b""
+        with path.open("rb") as fh:
+            for line in fh:
+                if line.strip():
+                    count += 1
+                    last_line = line
+        if not last_line:
+            return 0, None, None
+        timestamp, local_id = self._parse_tail(path, last_line)
         return count, timestamp, local_id
+
+    def _resume_point(self, path: Path, conv_id: str | None = None
+                      ) -> tuple[int, int | None, int | None]:
+        """返回 (已完成行数, 最后消息时间, 最后 local_id)。
+
+        优先信任状态文件：只读 JSONL 尾部并核对 local_id/时间，匹配则
+        直接返回，避免每次续导都通读整个文件。状态缺失、版本过旧或尾部
+        不匹配时才回退全量扫描。崩溃留下的不完整尾行会先截断。
+        """
+        if not path.exists() or path.stat().st_size == 0:
+            return 0, None, None
+        self._truncate_tail(path)
+        if path.stat().st_size == 0:
+            return 0, None, None
+
+        state = (self.state.get("conversations") or {}).get(conv_id or "") or {}
+        last_line = self._last_line(path)
+        if last_line and state.get("last_local_id") is not None:
+            timestamp, local_id = self._parse_tail(path, last_line)
+            if (timestamp == state.get("last_time")
+                    and local_id == state.get("last_local_id")
+                    and state.get("count") is not None):
+                return int(state["count"]), timestamp, local_id
+        return self._scan_all(path)
 
     def run(self, conversations: list[Conversation], progress=None,
             message_progress=None) -> dict:
@@ -134,7 +182,9 @@ class Exporter:
                     prev_meta = json.loads(meta_path.read_text("utf-8"))
                 except Exception:
                     prev_meta = {}
-            seq, last_ts, last_local_id = self._resume_point(messages_path)
+            seq, last_ts, last_local_id = self._resume_point(
+                messages_path, conv.id
+            )
             if seq == 0:
                 resuming = False
         since = last_ts if resuming else None
@@ -143,6 +193,7 @@ class Exporter:
         contacts = self.contacts
         self_wxid = getattr(self.account, "self_username", None) or self.account.wxid
         new_count = 0
+        state_local_id = last_local_id
         first_time = None
         last_time = None
         expected = conv.message_count or seq
@@ -163,6 +214,7 @@ class Exporter:
                 message = normalize(raw, conv, contacts, self_wxid, seq)
                 self.resolver.resolve(message, raw, media_dir, conv)
                 fh.write(json.dumps(message.to_json(), ensure_ascii=False) + "\n")
+                state_local_id = raw.local_id
                 new_count += 1
                 if (message_progress and step
                         and (seq % step == 0 or seq >= expected)):
@@ -182,6 +234,7 @@ class Exporter:
             "username": conv.username,
             "count": total,
             "last_time": last_time,
+            "last_local_id": state_local_id,
             "name": conv.name,
         }
         meta = conv.to_json()
