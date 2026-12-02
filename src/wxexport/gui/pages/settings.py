@@ -196,6 +196,9 @@ def build(ctx: GuiContext) -> ft.Control:
                         on_click=lambda _e: ctx.show_dialog(
                             "关于杀毒软件误报", AV_GUIDE_TEXT)),
                     ft.OutlinedButton(
+                        "查看完整引导页", icon=ft.Icons.MENU_BOOK,
+                        on_click=lambda _e: ctx.show_page("av_guide")),
+                    ft.OutlinedButton(
                         "重新查看欢迎向导", icon=ft.Icons.REPLAY,
                         on_click=lambda _e: ctx.show_page("welcome")),
                 ],

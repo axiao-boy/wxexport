@@ -32,14 +32,17 @@ class FakePage:
 
 
 class WelcomeTest(unittest.TestCase):
-    def test_welcome_page_builds_headless(self):
+    def test_auxiliary_pages_build_headless(self):
+        # welcome + av_guide are rendered via ctx.show_page (not the rail);
+        # building them headlessly guards against Flet 1.x API churn.
         ctx = GuiContext(
             page=FakePage(), wechat_root=Path("C:/x"),
             work_dir=Path(tempfile.mkdtemp()),
         )
         ctx.file_picker = ft.FilePicker()
-        ctrl = pages.build_page("welcome", ctx)
-        self.assertIsInstance(ctrl, ft.Control)
+        for key in ("welcome", "av_guide"):
+            ctrl = pages.build_page(key, ctx)
+            self.assertIsInstance(ctrl, ft.Control, key)
 
     def test_first_run_flag_defaults_false_and_persists(self):
         work = Path(tempfile.mkdtemp())

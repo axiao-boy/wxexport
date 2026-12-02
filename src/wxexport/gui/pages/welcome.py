@@ -126,10 +126,18 @@ def build(ctx: GuiContext) -> ft.Control:
                 "属于误报。建议先阅读详细说明，必要时把程序加入信任区。",
                 color=theme.COLOR_TEXT_MUTED,
             ),
-            ft.OutlinedButton(
-                "查看详细说明", icon=ft.Icons.INFO_OUTLINE,
-                on_click=lambda _e: ctx.show_dialog(
-                    "关于杀毒软件误报", AV_GUIDE_TEXT)),
+            ft.Row(
+                [
+                    ft.OutlinedButton(
+                        "查看详细说明", icon=ft.Icons.INFO_OUTLINE,
+                        on_click=lambda _e: ctx.show_dialog(
+                            "关于杀毒软件误报", AV_GUIDE_TEXT)),
+                    ft.OutlinedButton(
+                        "查看完整引导页", icon=ft.Icons.MENU_BOOK,
+                        on_click=lambda _e: ctx.show_page("av_guide")),
+                ],
+                spacing=theme.SPACING_SM, wrap=True,
+            ),
         ],
     )
 
