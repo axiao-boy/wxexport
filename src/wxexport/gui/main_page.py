@@ -14,15 +14,17 @@ from ..config import default_wechat_root
 from . import pages
 from . import theme
 from .context import GuiContext, default_gui_work_dir
+from .pages.settings import apply_theme
 
 
 def _rail_destinations() -> list[ft.NavigationRailDestination]:
     return [
         ft.NavigationRailDestination(icon=ft.Icons.SEARCH, label="检测"),
         ft.NavigationRailDestination(icon=ft.Icons.KEY, label="账号密钥"),
-        ft.NavigationRailDestination(icon=ft.Icons.SETTINGS, label="导出配置"),
+        ft.NavigationRailDestination(icon=ft.Icons.TUNE, label="导出配置"),
         ft.NavigationRailDestination(icon=ft.Icons.PLAY_ARROW, label="执行导出"),
         ft.NavigationRailDestination(icon=ft.Icons.PREVIEW, label="预览"),
+        ft.NavigationRailDestination(icon=ft.Icons.SETTINGS, label="设置"),
     ]
 
 
@@ -46,7 +48,10 @@ async def main(page: ft.Page) -> None:
     ctx.file_picker = ft.FilePicker()
     page.overlay.append(ctx.file_picker)
 
-    step_keys = pages.step_keys()
+    # Apply persisted theme preference before the first paint.
+    apply_theme(ctx)
+
+    wizard_keys = pages.step_keys()
     content = ft.Container(expand=True, padding=0, bgcolor=theme.COLOR_BG)
     rail = ft.NavigationRail(
         selected_index=0,
@@ -58,16 +63,23 @@ async def main(page: ft.Page) -> None:
     )
 
     def show(index: int) -> None:
+        if 0 <= index < len(wizard_keys):
+            ctx._last_wizard_index = index
+            key = wizard_keys[index]
+        elif index == len(wizard_keys):
+            key = "settings"
+        else:
+            return
         rail.selected_index = index
         rail.update()
-        content.content = pages.build_page(step_keys[index], ctx)
+        content.content = pages.build_page(key, ctx)
         content.update()
 
     ctx._navigate = show
     ctx._rerender = lambda: show(rail.selected_index)
     rail.on_change = lambda _e: show(rail.selected_index)
 
-    content.content = pages.build_page(step_keys[0], ctx)
+    content.content = pages.build_page(wizard_keys[0], ctx)
 
     page.add(
         ft.Row(

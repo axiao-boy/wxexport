@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 import flet as ft
 
 from ..source.discovery import Account
+from . import settings_store
 
 
 def default_gui_work_dir() -> Path:
@@ -166,10 +167,18 @@ class GuiContext:
     preview_url: str = ""
     preview_dir: Optional[Path] = None
 
+    # M6 persisted settings (theme + export defaults); loaded from work_dir.
+    settings: dict = field(default_factory=dict)
+    _last_wizard_index: int = 0
+
     file_picker: Optional[ft.FilePicker] = None
 
     _navigate: Optional[Callable[[int], None]] = None
     _rerender: Optional[Callable[[], None]] = None
+
+    def __post_init__(self) -> None:
+        if not self.settings:
+            self.settings = settings_store.load(self.work_dir)
 
     # ---- navigation -------------------------------------------------------
     def go(self, index: int) -> None:
@@ -213,3 +222,25 @@ class GuiContext:
         self.run_state.reset()
         self._run_poll_active = False
         self.run_controls = {}
+
+    # ---- M6 settings ------------------------------------------------------
+    def save_settings(self) -> None:
+        """Persist ``self.settings`` to ``<work_dir>/gui_settings.json``."""
+        settings_store.save(self.work_dir, self.settings)
+
+    def default_export_config(self) -> "ExportConfig":
+        """Build a fresh ExportConfig from persisted defaults."""
+        s = self.settings
+        out_dir = (
+            Path(s["default_out_dir"])
+            if s.get("default_out_dir")
+            else default_export_dir(self.work_dir)
+        )
+        return ExportConfig(
+            out_dir=out_dir,
+            format=s.get("default_format", "jsonl"),
+            with_media=bool(s.get("default_with_media", True)),
+            no_official=bool(s.get("default_no_official", False)),
+            full=bool(s.get("default_full", False)),
+            download_stickers=bool(s.get("default_download_stickers", False)),
+        )

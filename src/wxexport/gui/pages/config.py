@@ -8,7 +8,7 @@ from pathlib import Path
 import flet as ft
 
 from .. import theme
-from ..context import ExportConfig, GuiContext, default_export_dir
+from ..context import ExportConfig, GuiContext
 from ..tasks import core as tasks
 from ..widgets import common
 from . import KIND_LABEL, format_ts, step_title
@@ -332,7 +332,7 @@ def build(ctx: GuiContext) -> ft.Control:
         return _guard(ctx)
 
     if ctx.config is None:
-        ctx.config = ExportConfig(out_dir=default_export_dir(ctx.work_dir))
+        ctx.config = ctx.default_export_config()
     cfg = ctx.config
 
     list_container = ft.Container(expand=True)

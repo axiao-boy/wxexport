@@ -1,7 +1,7 @@
 """Page builders for each step of the export wizard.
 
-All five steps (``detect``, ``account``, ``config``, ``run``, ``preview``)
-now have real implementations.
+All five wizard steps (``detect``, ``account``, ``config``, ``run``,
+``preview``) plus the ``settings`` page now have real implementations.
 
 Every builder receives the shared :class:`~wxexport.gui.context.GuiContext`
 so pages can read/write wizard state and trigger navigation.
@@ -141,5 +141,8 @@ def build_page(key: str, ctx: GuiContext) -> ft.Control:
         return _build(ctx)
     if key == "preview":
         from .preview import build as _build
+        return _build(ctx)
+    if key == "settings":
+        from .settings import build as _build
         return _build(ctx)
     return _placeholder(key)
