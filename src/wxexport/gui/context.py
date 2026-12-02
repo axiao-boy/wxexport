@@ -161,6 +161,11 @@ class GuiContext:
     run_controls: dict = field(default_factory=dict)
     _run_poll_active: bool = False
 
+    # M5 preview: cache the running local preview server so repeated clicks
+    # reopen the same URL instead of spawning a new HTTP server each time.
+    preview_url: str = ""
+    preview_dir: Optional[Path] = None
+
     file_picker: Optional[ft.FilePicker] = None
 
     _navigate: Optional[Callable[[int], None]] = None
