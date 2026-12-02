@@ -57,6 +57,25 @@ python -m wxexport detect
 
 以下示例均使用安装后的 `wxexport` 命令。
 
+## 图形界面（GUI）
+
+除命令行外，wxexport 还提供基于 [Flet](https://flet.dev/) 的桌面图形界面（`feature/gui` 分支），把检测、账号选择、导出选项、进度与预览串成向导式流程，适合不熟悉命令行的用户。
+
+两种使用方式：
+
+1. **pip 安装**（需已装 Python）：
+
+   ```powershell
+   pip install "wxexport[gui]"
+   wxexport-gui
+   ```
+
+2. **独立安装包**（无需系统 Python，内嵌运行时）：从 GitHub Release 下载 MSIX 安装包。
+
+读取微信内存中的数据库密钥需要**管理员权限**，请以管理员身份运行 `wxexport-gui`（GUI 设置页内也可一键提权重启）。GUI 形态下「读内存 + 批量解密」更易触发杀软启发式误报，相关说明与自证方法见下方「关于杀毒软件误报」以及 GUI 内「设置 → 查看完整引导页」。
+
+构建独立安装包与 CI 发版流程见 [`docs/打包与分发.md`](docs/打包与分发.md)。
+
 ## 快速开始
 
 ### 1. 检测账号与数据库

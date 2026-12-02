@@ -1,0 +1,63 @@
+name: Build GUI (Windows)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install flet and the project
+        run: |
+          python -m pip install --upgrade pip
+          pip install "flet>=1.0,<2"
+          pip install -e .
+
+      - name: Read version from pyproject.toml
+        id: ver
+        shell: python
+        run: |
+          import os
+          import tomllib
+          with open("pyproject.toml", "rb") as f:
+              version = tomllib.load(f)["project"]["version"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as g:
+              g.write(f"version={version}\n")
+
+      - name: Build GUI installer
+        run: >
+          flet build windows
+          --python-version 3.12
+          --build-version ${{ steps.ver.outputs.version }}
+          --yes
+          --log-format github
+          -o build
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wxexport-gui-windows
+          path: build/windows
+          if-no-files-found: error
+
+      - name: Create / update GitHub Release (pre-release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/windows/**
+          generate_release_notes: true
+          prerelease: true
+          fail_on_unmatched_files: true
