@@ -15,6 +15,7 @@ No core logic is duplicated — only orchestration and error shaping.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from ..context import KeyResult
@@ -302,6 +303,82 @@ async def prepare_conversations(ctx) -> tuple[list, Path, object, list[str]]:
     return conversations, plain_root, schema, logs
 
 
+def _write_bundle(export_dir: Path) -> None:
+    """Merge per-conversation JSONL + meta into a single ``export.json``.
+
+    The bundle mirrors the on-disk layout of ``export_dir``: each conversation's
+    ``conversation.json`` meta is augmented with an inline ``messages`` list
+    read line-by-line from ``messages.jsonl``. The original JSONL files are kept
+    on disk so the HTML preview keeps working — ``export.json`` is purely a
+    convenience single-file artifact for users who picked "JSON Bundle".
+
+    Best-effort on missing files: incremental / cancelled exports can leave a
+    partial directory tree, and a single missing conversation must never abort
+    the whole export. A missing ``index.json`` (nothing exported yet) is a no-op.
+    """
+    index_path = export_dir / "index.json"
+    if not index_path.exists():
+        return
+    try:
+        index = json.loads(index_path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+
+    manifest_path = export_dir / "manifest.json"
+    manifest: dict = {}
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+
+    conversations = []
+    conv_root = export_dir / "conversations"
+    for item in index.get("conversations", []):
+        cid = item.get("id")
+        if not cid:
+            continue
+        conv_dir = conv_root / cid
+
+        meta: dict = dict(item)  # start from index meta (id/name/...)
+        meta_path = conv_dir / "conversation.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text("utf-8"))
+            except (OSError, ValueError):
+                pass
+
+        messages: list[dict] = []
+        msg_path = conv_dir / "messages.jsonl"
+        if msg_path.exists():
+            try:
+                with open(msg_path, encoding="utf-8") as fh:
+                    for line in fh:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            messages.append(json.loads(line))
+                        except ValueError:
+                            # skip a corrupt line rather than lose the bundle
+                            continue
+            except OSError:
+                pass
+
+        meta["messages"] = messages
+        conversations.append(meta)
+
+    bundle = {
+        "schema": manifest.get("schema") or index.get("schema"),
+        "generated_at": manifest.get("generated_at"),
+        "account": manifest.get("account"),
+        "conversations": conversations,
+    }
+    (export_dir / "export.json").write_text(
+        json.dumps(bundle, ensure_ascii=False, indent=2), "utf-8"
+    )
+
+
 async def run_export(ctx) -> dict:
     """Run the export in a worker thread, streaming progress into ctx.run_state.
 
@@ -379,6 +456,9 @@ async def run_export(ctx) -> dict:
         rs.cancelled = bool(exporter.cancelled)
         write_preview(cfg.out_dir)
         _log("写入预览 index.html")
+        if cfg.format == "json":
+            _write_bundle(cfg.out_dir)
+            _log("已生成单文件 export.json（JSONL 仍保留以供预览）")
         return manifest
 
     try:
