@@ -69,6 +69,7 @@ def _start(ctx: GuiContext) -> None:
     if not ctx.selected_ids:
         ctx.toast("请至少选择一个会话", theme.COLOR_WARNING)
         return
+    ctx.reset_run_state()
     ctx.go(3)
 
 

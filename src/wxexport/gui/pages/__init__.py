@@ -1,8 +1,8 @@
 """Page builders for each step of the export wizard.
 
-M2 ships real implementations for the ``detect`` and ``account`` steps; the
-remaining steps (``config`` / ``run`` / ``preview``) still render a
-placeholder card that will be replaced in later milestones.
+M2–M4 ship real implementations for the ``detect``, ``account``, ``config``
+and ``run`` steps; the remaining step (``preview``) still renders a
+placeholder card that will be replaced in a later milestone.
 
 Every builder receives the shared :class:`~wxexport.gui.context.GuiContext`
 so pages can read/write wizard state and trigger navigation.
@@ -136,5 +136,8 @@ def build_page(key: str, ctx: GuiContext) -> ft.Control:
         return _build(ctx)
     if key == "config":
         from .config import build as _build
+        return _build(ctx)
+    if key == "run":
+        from .run import build as _build
         return _build(ctx)
     return _placeholder(key)

@@ -300,3 +300,126 @@ async def prepare_conversations(ctx) -> tuple[list, Path, object, list[str]]:
 
     conversations, plain_root, schema = await asyncio.to_thread(_work)
     return conversations, plain_root, schema, logs
+
+
+async def run_export(ctx) -> dict:
+    """Run the export in a worker thread, streaming progress into ctx.run_state.
+
+    Reuses ``ctx.schema`` / ``ctx.plain_root`` prepared by the config page (M3)
+    so databases are never decrypted twice. Filters conversations by
+    ``ctx.selected_ids`` and wires ``cancel_check`` to the run-state cancel
+    event so the page can request a graceful, resumable stop.
+
+    Returns the manifest dict on success; sets ``ctx.run_state.cancelled``
+    when the user cancelled, or lets the exception propagate on failure.
+    """
+    from ...export.exporter import Exporter
+    from ...preview import write_preview
+
+    rs = ctx.run_state
+    acc = ctx.selected
+    schema = ctx.schema
+    cfg = ctx.config
+
+    def _log(msg: str) -> None:
+        rs.logs.append(msg)
+
+    def _progress(index: int, total: int, conv, count: int) -> None:
+        rs.conv_index = index
+        rs.conv_total = total
+        rs.current_conv = conv.name
+        rs.msg_done = 0
+        rs.msg_expected = 0
+        rs.stage = f"导出会话 [{index}/{total}] {conv.name}"
+        _log(f"[{index}/{total}] {conv.name}：{count:,} 条")
+
+    def _message_progress(conv_index: int, conv_total: int, conv,
+                          done: int, expected: int) -> None:
+        rs.conv_index = conv_index
+        rs.conv_total = conv_total
+        rs.current_conv = conv.name
+        rs.msg_done = done
+        rs.msg_expected = expected
+
+    def _work() -> dict:
+        selected = [c for c in ctx.conversations
+                    if c.id in ctx.selected_ids]
+        rs.conv_total = len(selected)
+        rs.stage = f"准备导出 {len(selected)} 个会话…"
+        _log(f"待导出会话：{len(selected)}（输出目录：{cfg.out_dir}）")
+
+        if acc.version == "4.x":
+            from ...media.resolver4 import MediaResolver4
+            resolver = MediaResolver4(
+                acc.root, cfg.out_dir, schema,
+                enabled=cfg.with_media, work_dir=ctx.work_dir,
+                download_stickers=cfg.download_stickers,
+                emoticon_key=None, emoticon_iv=None,
+            )
+        else:
+            from ...media.resolver import MediaResolver
+            resolver = MediaResolver(
+                acc.root, cfg.out_dir, schema, enabled=cfg.with_media)
+
+        state_name = "state4.json" if acc.version == "4.x" else "state.json"
+        incremental = not cfg.full
+        if cfg.full:
+            _log("全量模式：清理已有导出后重新开始")
+        elif (cfg.out_dir / "conversations").exists():
+            _log("续导模式：复用已有消息，从中断处继续")
+        exporter = Exporter(
+            acc, schema, cfg.out_dir, resolver,
+            ctx.work_dir / state_name, incremental=incremental,
+        )
+        manifest = exporter.run(
+            selected, progress=_progress,
+            message_progress=_message_progress,
+            cancel_check=rs.cancel_event.is_set,
+        )
+        rs.cancelled = bool(exporter.cancelled)
+        write_preview(cfg.out_dir)
+        _log("写入预览 index.html")
+        return manifest
+
+    try:
+        return await asyncio.to_thread(_work)
+    finally:
+        # Release the plaintext-DB reader once the export (or its failure) is
+        # done; the config page rebuilds it on "重新加载" if the user retries.
+        try:
+            schema.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def open_preview(export_dir: Path) -> str:
+    """Serve the exported preview on a free localhost port and open the browser.
+
+    The HTTP server runs in a daemon thread so it never blocks the GUI and
+    dies with the process. Returns the served URL.
+    """
+    import socket
+    import threading
+
+    from ...preview import serve, write_preview
+
+    write_preview(export_dir)  # idempotent; ensures index.html is present
+
+    def _free_port(start: int = 8765) -> int:
+        for port in range(start, start + 50):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                try:
+                    s.bind(("127.0.0.1", port))
+                    return port
+                except OSError:
+                    continue
+        return start
+
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}/index.html"
+    threading.Thread(
+        target=serve, args=(export_dir,),
+        kwargs={"port": port, "open_browser": True},
+        daemon=True,
+    ).start()
+    return url

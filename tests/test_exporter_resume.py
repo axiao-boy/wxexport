@@ -35,9 +35,13 @@ class FakeAccount:
     wxid = "wxid_test"
     self_username = "wxid_test"
     root = Path(".")
+    client_version = "3.9.0"
 
 
 class FakeResolver:
+    stats = {"saved": 0, "unresolved": 0, "skipped": 0}
+    reason_stats = {"unresolved": {}, "partial": {}}
+
     def resolve(self, *args, **kwargs):
         pass
 
@@ -188,6 +192,83 @@ class ResumePointTest(unittest.TestCase):
         entry = second.state["conversations"]["c1"]
         self.assertEqual(entry["count"], 1)
         self.assertEqual(entry["last_local_id"], 7)
+
+
+class CancelTest(unittest.TestCase):
+    """The optional ``cancel_check`` hook added for the GUI (§5.2/§6)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.msgs = [
+            RawMessage(
+                local_id=i + 1, server_id=i + 1, type=1, sub_type=0,
+                is_sender=0, create_time=TS_INT + i, content=f"m{i}",
+                compress=None, extra=None, shard="message_0.db",
+            )
+            for i in range(5)
+        ]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _conv(self, cid: str, username: str, name: str) -> Conversation:
+        return Conversation(
+            id=cid, username=username, name=name, kind="private",
+            last_time=TS_INT, message_count=5,
+        )
+
+    def _exporter(self, incremental: bool) -> Exporter:
+        return CountingExporter(
+            FakeAccount(), FakeSchema(self.msgs), self.root, FakeResolver(),
+            self.root / "state.json", incremental=incremental,
+        )
+
+    def test_cancel_between_conversations(self):
+        convs = [self._conv("c1", "wxid_a", "A"),
+                 self._conv("c2", "wxid_b", "B")]
+        cancel = {"flag": False}
+
+        def progress(index, total, conv, count):
+            # Request a stop once the first conversation finishes.
+            cancel["flag"] = True
+
+        exp = self._exporter(incremental=False)
+        manifest = exp.run(convs, progress=progress,
+                           cancel_check=lambda: cancel["flag"])
+        self.assertTrue(exp.cancelled)
+        self.assertEqual([c["id"] for c in manifest["conversations"]], ["c1"])
+        # The conversation started after cancellation is never written.
+        self.assertFalse((self.root / "conversations" / "c2").exists())
+        index = json.loads((self.root / "index.json").read_text("utf-8"))
+        self.assertEqual([c["id"] for c in index["conversations"]], ["c1"])
+
+    def test_cancel_mid_conversation_is_resumable(self):
+        conv = self._conv("c1", "wxid_a", "A")
+        # Call order for one conversation: conv-top check, then one check per
+        # message. Cancel on the 6th call → the first 4 messages are written,
+        # the 5th is skipped.
+        calls = {"n": 0}
+
+        def cc():
+            calls["n"] += 1
+            return calls["n"] >= 6
+
+        exp = self._exporter(incremental=True)
+        exp.run([conv], cancel_check=cc)
+        self.assertTrue(exp.cancelled)
+        path = self.root / "conversations" / "c1" / "messages.jsonl"
+        written = path.read_text("utf-8").splitlines()
+        self.assertEqual(len(written), 4)
+
+        # Resuming finishes the conversation without duplicating lines.
+        resumed = self._exporter(incremental=True)
+        resumed.run([conv])
+        self.assertFalse(resumed.cancelled)
+        lines = path.read_text("utf-8").splitlines()
+        self.assertEqual(len(lines), 5)
+        ids = [json.loads(l)["raw"]["local_id"] for l in lines]
+        self.assertEqual(len(ids), len(set(ids)))
 
 
 if __name__ == "__main__":

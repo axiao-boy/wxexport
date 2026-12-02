@@ -24,6 +24,10 @@ class Exporter:
         self.incremental = incremental
         self.state = self._load_state()
         self.contacts = self.schema.contacts()
+        # Set true by ``run`` when ``cancel_check`` requested a graceful stop.
+        # A cancelled run still writes index/state/manifest for the conversations
+        # emitted so far, keeping the partial export valid and resumable.
+        self.cancelled = False
         self.stats = {
             "conversations": 0,
             "messages": 0,
@@ -140,7 +144,17 @@ class Exporter:
         return self._scan_all(path)
 
     def run(self, conversations: list[Conversation], progress=None,
-            message_progress=None) -> dict:
+            message_progress=None, cancel_check=None) -> dict:
+        """Export ``conversations``; return the manifest dict.
+
+        ``cancel_check`` is an optional callable returning a bool. When it
+        returns true the loop stops gracefully (the current conversation's
+        already-written lines are flushed, and index/state/manifest are still
+        written for emitted conversations) so the partial export stays valid
+        and resumable. Callers can inspect ``self.cancelled`` afterwards.
+        CLI callers omit it and are unaffected.
+        """
+        self.cancelled = False
         conv_root = self.export_root / "conversations"
         if not self.incremental:
             if conv_root.exists():
@@ -151,8 +165,11 @@ class Exporter:
         emitted: list[Conversation] = []
         total = len(conversations)
         for index, conv in enumerate(conversations, 1):
+            if cancel_check and cancel_check():
+                self.cancelled = True
+                break
             count = self._export_conversation(
-                conv, index, total, message_progress
+                conv, index, total, message_progress, cancel_check
             )
             conv.message_count = count
             emitted.append(conv)
@@ -166,7 +183,8 @@ class Exporter:
         return self._write_manifest(emitted)
 
     def _export_conversation(self, conv: Conversation, conv_index: int = 1,
-                             conv_total: int = 1, message_progress=None) -> int:
+                             conv_total: int = 1, message_progress=None,
+                             cancel_check=None) -> int:
         conv_dir = self.export_root / "conversations" / conv.id
         conv_dir.mkdir(parents=True, exist_ok=True)
         media_dir = conv_dir / "media"
@@ -200,6 +218,9 @@ class Exporter:
         step = max(1, expected // 100) if expected else 0
         with open(messages_path, mode, encoding="utf-8") as fh:
             for raw in self.schema.iter_messages(conv.username, since):
+                if cancel_check and cancel_check():
+                    self.cancelled = True
+                    break
                 # 断点所在秒内可能有多条消息，按 (create_time, local_id) 跳过已导出的
                 if resuming and last_ts is not None:
                     if raw.create_time < last_ts:

@@ -14,6 +14,8 @@ directly.
 from __future__ import annotations
 
 import os
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -76,6 +78,52 @@ def default_export_dir(work_dir: Path) -> Path:
 
 
 @dataclass
+class RunState:
+    """Mutable, thread-safe-ish progress state for the M4 run page.
+
+    The export runs in a worker thread (via ``asyncio.to_thread``) whose
+    progress / message callbacks only mutate fields on this object; the run
+    page polls it from the event-loop thread at ~10 Hz and pushes values to
+    controls. Simple attribute writes are atomic under the GIL, so no lock is
+    needed for the scalar counters; ``logs`` append is likewise safe.
+    """
+
+    running: bool = False
+    done: bool = False
+    cancelled: bool = False
+    error: str = ""
+    stage: str = ""
+    conv_index: int = 0
+    conv_total: int = 0
+    current_conv: str = ""
+    msg_done: int = 0
+    msg_expected: int = 0
+    logs: list[str] = field(default_factory=list)
+    manifest: Optional[dict] = None
+    start_ts: float = 0.0
+    end_ts: float = 0.0
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+
+    def reset(self) -> None:
+        """Fresh state for a new export run (new cancel event)."""
+        self.running = False
+        self.done = False
+        self.cancelled = False
+        self.error = ""
+        self.stage = ""
+        self.conv_index = 0
+        self.conv_total = 0
+        self.current_conv = ""
+        self.msg_done = 0
+        self.msg_expected = 0
+        self.logs = []
+        self.manifest = None
+        self.start_ts = 0.0
+        self.end_ts = 0.0
+        self.cancel_event = threading.Event()
+
+
+@dataclass
 class GuiContext:
     page: ft.Page
     wechat_root: Path
@@ -105,6 +153,13 @@ class GuiContext:
     config_loaded: bool = False
     plain_root: Optional[Path] = None
     schema: Any = None
+
+    # M4 run-page state (see RunState). ``run_controls`` holds the currently
+    # mounted progress controls so the singleton poll loop can keep painting
+    # even after the user navigates away and back to this page.
+    run_state: RunState = field(default_factory=RunState)
+    run_controls: dict = field(default_factory=dict)
+    _run_poll_active: bool = False
 
     file_picker: Optional[ft.FilePicker] = None
 
@@ -146,3 +201,10 @@ class GuiContext:
     def _close_dialog(self, dlg: ft.AlertDialog) -> None:
         dlg.open = False
         self.page.update()
+
+    # ---- M4 run coordination ---------------------------------------------
+    def reset_run_state(self) -> None:
+        """Clear run progress so a fresh export can start."""
+        self.run_state.reset()
+        self._run_poll_active = False
+        self.run_controls = {}
