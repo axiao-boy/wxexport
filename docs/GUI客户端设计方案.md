@@ -2,7 +2,7 @@
 
 > 目标：在现有 CLI / 核心库之上，提供一个**现代化的桌面图形界面**，让非技术用户也能完成「检测账号 → 获取密钥 → 选择会话 → 导出 → 预览」的全流程，无需记忆命令行参数。
 
-> **实现状态（2026-12）**：设计阶段，尚未实现。GUI 框架选定 **Flet 1.x**。本文档为 `feature/gui` 分支的初始设计，作为后续 GUI 开发的依据；具体实现以源码和 README 为准。
+> **实现状态（2026-12）**：M1 工程骨架已落地（`gui/` 包 + 主窗口 + 5 步占位页，已在 Flet 1.1.4 下通过无窗口冒烟），M2 起接入真实功能。GUI 框架选定 **Flet 1.x**。本文档为 `feature/gui` 分支的设计依据；具体实现以源码和 README 为准。
 
 ---
 
@@ -82,6 +82,22 @@ GUI 的目标是**降低使用门槛**，而不是替换 CLI：CLI 仍保留给�
   ```
 - 安装：`pip install "wxexport[gui]"`；启动入口新增 `wxexport-gui`（或 `wxexport gui` 子命令）。
 - 核心依赖（`pycryptodome` / `lz4` / `zstandard` / `pywin32`）不变。
+
+### 2.4 已验证的 Flet 1.1.4 API 备忘（M1 实测确认）
+
+Flet 1.x 跨版本存在不兼容变更，UI 代码**只许使用下方已在当前安装版本（1.1.4）下实测通过的 API**；升级 `flet` 依赖前必须重跑无窗口冒烟校验。
+
+| 事项 | 正确写法（1.1.4） | 备注 / 易踩坑 |
+| --- | --- | --- |
+| 图标常量 | `ft.Icons.SEARCH` | 必须用大写 `Icons` 命名空间；`ft.icons` 只是模块壳，取不到常量 |
+| 内边距 | `ft.Padding.only(left=, top=, right=, bottom=)` | 关键字参数形式，无位置参数 |
+| 外边距 | `ft.Margin.only(left=, top=, right=, bottom=)` | 同上 |
+| 按钮 | `ft.FilledButton` / `ft.OutlinedButton` / `ft.TextButton` | `ft.ElevatedButton` 已移除 |
+| 启动入口 | `ft.run(main, name=..., view=ft.AppView.FLET_APP)` | `ft.app` 现为模块，不可调用 |
+| 窗口属性 | `page.window.width` 等 | `page.window` 是运行时实例属性，在 `main(page)` 内设置，不是类属性 |
+| 后台任务 | `page.run_task(coro)` | 调度协程到事件循环；CPU 密集部分再套 `asyncio.to_thread` |
+
+无窗口冒烟方法（沙箱无显示器时）：导入各模块并对每步调用 `pages.build_page(key)` 构造真实控件树，可在不弹窗的前提下捕获绝大多数 API 错误。
 
 ---
 
