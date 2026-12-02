@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gui = ["flet>=1.0,<2"]
 voice = ["pilk>=0.2; python_version < '3.14'"]
 
 [project.urls]
@@ -39,6 +40,9 @@ Issues = "https://github.com/axiao-boy/wxexport/issues"
 
 [project.scripts]
 wxexport = "wxexport.cli:main"
+
+[project.gui-scripts]
+wxexport-gui = "wxexport.gui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
