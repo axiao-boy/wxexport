@@ -62,6 +62,10 @@ async def main(page: ft.Page) -> None:
         destinations=_rail_destinations(),
     )
 
+    def _render(key: str) -> None:
+        content.content = pages.build_page(key, ctx)
+        content.update()
+
     def show(index: int) -> None:
         if 0 <= index < len(wizard_keys):
             ctx._last_wizard_index = index
@@ -72,14 +76,19 @@ async def main(page: ft.Page) -> None:
             return
         rail.selected_index = index
         rail.update()
-        content.content = pages.build_page(key, ctx)
-        content.update()
+        _render(key)
 
     ctx._navigate = show
     ctx._rerender = lambda: show(rail.selected_index)
+    ctx._show_page = _render
     rail.on_change = lambda _e: show(rail.selected_index)
 
-    content.content = pages.build_page(wizard_keys[0], ctx)
+    # First-run onboarding: show the welcome page until the user completes it;
+    # afterwards the normal wizard starts at the detect step.
+    if ctx.settings.get("first_run_done"):
+        show(0)
+    else:
+        _render("welcome")
 
     page.add(
         ft.Row(

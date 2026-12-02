@@ -14,23 +14,14 @@ import flet as ft
 from .. import admin
 from .. import theme
 from ..context import GuiContext, default_export_dir
+from ..legal import AV_GUIDE_TEXT
+from ..widgets.common import card
 
 _THEME_MODE = {
     "light": ft.ThemeMode.LIGHT,
     "dark": ft.ThemeMode.DARK,
     "system": ft.ThemeMode.SYSTEM,
 }
-
-_AV_TEXT = """本工具需要读取微信进程内存中的数据库密钥，并批量解密本地数据库、导出聊天附件。这些行为与窃密木马的技术特征相似，因此 360 / Defender 等杀毒软件可能报毒或拦截——这是基于行为的启发式误报，不是病毒。
-
-工具实际行为：
-• 以只读方式扫描本机已登录微信进程的内存，用于提取数据库密钥；不注入、不修改、不结束微信进程。
-• 只读解密本机微信数据库，不修改原始数据，也不写入微信安装目录。
-• 不连接外部服务器，不上传聊天记录、密钥或任何用户数据。
-• 预览服务只监听 127.0.0.1，不对局域网或公网开放。
-• 不安装驱动或服务，不设置开机自启动；密钥缓存使用 Windows DPAPI，仅当前用户可解。
-
-如果确认来源可信、且只在本机处理自己的数据，可以在杀毒软件中把实际运行的程序加入信任区；不建议关闭实时防护。"""
 
 
 def apply_theme(ctx: GuiContext) -> None:
@@ -45,23 +36,6 @@ def apply_theme(ctx: GuiContext) -> None:
 
 def _save(ctx: GuiContext) -> None:
     ctx.save_settings()
-
-
-def _card(title: str, controls: list[ft.Control]) -> ft.Control:
-    return ft.Card(
-        content=ft.Container(
-            content=ft.Column(
-                [ft.Text(title, size=15, weight=ft.FontWeight.W_600,
-                         color=theme.COLOR_TEXT)]
-                + controls,
-                spacing=theme.SPACING_MD,
-            ),
-            padding=ft.Padding.only(
-                left=theme.SPACING_LG, top=theme.SPACING_MD,
-                right=theme.SPACING_LG, bottom=theme.SPACING_MD),
-        ),
-        margin=ft.Margin.only(bottom=theme.SPACING_SM),
-    )
 
 
 async def _browse_out_dir(ctx: GuiContext, field: ft.TextField) -> None:
@@ -121,7 +95,7 @@ def _on_admin_restart(ctx: GuiContext) -> None:
 def build(ctx: GuiContext) -> ft.Control:
     s = ctx.settings
 
-    theme_card = _card(
+    theme_card = card(
         "外观",
         [
             ft.Text("主题", color=theme.COLOR_TEXT_MUTED),
@@ -144,7 +118,7 @@ def build(ctx: GuiContext) -> ft.Control:
         label="默认导出目录",
         on_change=lambda e: _on_out_dir(ctx, e.control),
     )
-    defaults_card = _card(
+    defaults_card = card(
         "默认导出选项",
         [
             ft.Text("新建导出配置时使用以下默认值（仍可在导出配置页修改）。",
@@ -190,7 +164,7 @@ def build(ctx: GuiContext) -> ft.Control:
         ],
     )
 
-    security_card = _card(
+    security_card = card(
         "密钥与安全",
         [
             ft.Switch(
@@ -208,17 +182,25 @@ def build(ctx: GuiContext) -> ft.Control:
         ],
     )
 
-    av_card = _card(
+    av_card = card(
         "关于杀毒软件误报",
         [
             ft.Text(
                 "读内存 + 批量解密的行为可能被 360 / Defender 启发式拦截，"
                 "属于误报。工具只读、不联网、不改原始数据。",
                 color=theme.COLOR_TEXT_MUTED),
-            ft.OutlinedButton(
-                "查看详细说明", icon=ft.Icons.INFO_OUTLINE,
-                on_click=lambda _e: ctx.show_dialog(
-                    "关于杀毒软件误报", _AV_TEXT)),
+            ft.Row(
+                [
+                    ft.OutlinedButton(
+                        "查看详细说明", icon=ft.Icons.INFO_OUTLINE,
+                        on_click=lambda _e: ctx.show_dialog(
+                            "关于杀毒软件误报", AV_GUIDE_TEXT)),
+                    ft.OutlinedButton(
+                        "重新查看欢迎向导", icon=ft.Icons.REPLAY,
+                        on_click=lambda _e: ctx.show_page("welcome")),
+                ],
+                spacing=theme.SPACING_SM, wrap=True,
+            ),
         ],
     )
 

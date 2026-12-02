@@ -175,6 +175,7 @@ class GuiContext:
 
     _navigate: Optional[Callable[[int], None]] = None
     _rerender: Optional[Callable[[], None]] = None
+    _show_page: Optional[Callable[[str], None]] = None
 
     def __post_init__(self) -> None:
         if not self.settings:
@@ -188,6 +189,16 @@ class GuiContext:
     def rerender(self) -> None:
         if self._rerender is not None:
             self._rerender()
+
+    def show_page(self, key: str) -> None:
+        """Render a page by key directly (for non-rail pages, e.g. welcome).
+
+        Unlike :meth:`go`, this does not touch the navigation rail's selected
+        index, so one-time / auxiliary pages can be shown without adding a rail
+        entry.
+        """
+        if self._show_page is not None:
+            self._show_page(key)
 
     # ---- lightweight UI helpers ------------------------------------------
     def toast(self, message: str, color: Optional[str] = None) -> None:

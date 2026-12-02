@@ -145,4 +145,7 @@ def build_page(key: str, ctx: GuiContext) -> ft.Control:
     if key == "settings":
         from .settings import build as _build
         return _build(ctx)
+    if key == "welcome":
+        from .welcome import build as _build
+        return _build(ctx)
     return _placeholder(key)
