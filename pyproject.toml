@@ -51,7 +51,9 @@ where = ["src"]
 wxexport = ["preview/*.html", "key/offsets.json"]
 
 # flet build 打包配置（仅被 flet CLI 读取，不影响普通 pip 安装）。
-# 以 src 为应用根目录，GUI 入口模块为 wxexport.gui.app。
+# 以 src 为应用根目录；入口为扁平文件 src/main.py（它再按完整包名导入
+# wxexport.gui.app）。flet 不支持点号包路径作 module（会把末段当扩展名剥掉），
+# 所以不能写成 module = "wxexport.gui.app"。
 [tool.flet]
 product = "wxexport"
 org = "com.github.axiao-boy"
@@ -59,4 +61,4 @@ company = "axiao-boy"
 
 [tool.flet.app]
 path = "src"
-module = "wxexport.gui.app"
+module = "main"
