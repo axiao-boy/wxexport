@@ -237,3 +237,66 @@ async def save_key3_cache(account: Account, work_dir: Path,
             return False
 
     return await asyncio.to_thread(_work)
+
+
+def _parse_since(s: str) -> int | None:
+    """Lenient parse of a YYYY-MM-DD string to a unix timestamp.
+
+    Returns ``None`` for empty / invalid input (never raises) so a typo in
+    the date field never blocks the conversation listing.
+    """
+    s = (s or "").strip()
+    if not s:
+        return None
+    from datetime import datetime
+    try:
+        return int(datetime.strptime(s, "%Y-%m-%d").timestamp())
+    except ValueError:
+        return None
+
+
+async def prepare_conversations(ctx) -> tuple[list, Path, object, list[str]]:
+    """Decrypt databases (if needed) and enumerate conversations.
+
+    Returns ``(conversations, plain_root, schema, logs)``. Heavy I/O runs in
+    a worker thread; the caller stores the results back onto ``ctx``.
+    """
+    from ...config import Settings
+
+    acc = ctx.selected
+    key = ctx.key
+    logs: list[str] = []
+    since_text = ctx.config.since if ctx.config is not None else ""
+
+    def _work() -> tuple[list, Path, object]:
+        settings = Settings(
+            wechat_root=ctx.wechat_root,
+            work_dir=ctx.work_dir,
+            db_dir=key.db_dir if key.mode == "dbdir" else None,
+        )
+        settings.ensure_dirs()
+
+        if key.mode == "dbdir":
+            plain_root = key.db_dir
+        elif acc.version == "4.x":
+            from ...ops.pipeline import decrypt_all4
+            plain_root = decrypt_all4(settings, acc, key.keys4, logs.append)
+        else:
+            from ...crypto import parse_key
+            from ...ops.pipeline import decrypt_all
+            passphrase = parse_key(key.key_hex)
+            plain_root = decrypt_all(settings, acc, passphrase,
+                                     key.profile, logs.append)
+
+        if acc.version == "4.x":
+            from ...schema.wechat4 import Wechat4Schema
+            schema = Wechat4Schema(acc, plain_root)
+        else:
+            from ...schema.wechat3 import Wechat3Schema
+            schema = Wechat3Schema(acc, plain_root)
+
+        conversations = schema.conversations(since=_parse_since(since_text))
+        return conversations, plain_root, schema
+
+    conversations, plain_root, schema = await asyncio.to_thread(_work)
+    return conversations, plain_root, schema, logs

@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import flet as ft
 
@@ -54,6 +54,28 @@ class KeyResult:
 
 
 @dataclass
+class ExportConfig:
+    """Export options collected on the config page and consumed by M4.
+
+    Fields map 1:1 to the real core-library / CLI options (see
+    ``wxexport.cli.cmd_export``); options the core does not yet support
+    (per-media-type toggles, voice-to-WAV) are intentionally absent.
+    """
+
+    out_dir: Path
+    format: str = "jsonl"          # jsonl | json (bundle)
+    with_media: bool = True
+    download_stickers: bool = False  # 4.x only
+    no_official: bool = False
+    full: bool = False              # False = 增量续跑
+    since: str = ""                 # "" or YYYY-MM-DD
+
+
+def default_export_dir(work_dir: Path) -> Path:
+    return work_dir / "export"
+
+
+@dataclass
 class GuiContext:
     page: ft.Page
     wechat_root: Path
@@ -71,6 +93,18 @@ class GuiContext:
     # Transient inputs held across page rebuilds (account page).
     manual_key: str = ""
     db_dir_text: str = ""
+
+    # M3 export-config state.
+    conversations: list = field(default_factory=list)
+    selected_ids: set = field(default_factory=set)
+    config: Optional[ExportConfig] = None
+    search_text: str = ""
+    config_busy: bool = False
+    config_error: str = ""
+    config_logs: list[str] = field(default_factory=list)
+    config_loaded: bool = False
+    plain_root: Optional[Path] = None
+    schema: Any = None
 
     file_picker: Optional[ft.FilePicker] = None
 

@@ -62,6 +62,20 @@ def account_subtitle(account: Account) -> str:
     return "  ·  ".join(parts)
 
 
+KIND_LABEL = {"private": "私聊", "group": "群聊", "official": "公众号"}
+
+
+def format_ts(ts: int | None) -> str:
+    """Format a unix-second timestamp as a local date-time string."""
+    if not ts:
+        return "—"
+    from datetime import datetime
+    try:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except (OSError, ValueError, OverflowError):
+        return "—"
+
+
 def _placeholder(key: str) -> ft.Control:
     title = step_title(key)
     desc = next(d for k, _, d in _STEPS if k == key)
@@ -119,5 +133,8 @@ def build_page(key: str, ctx: GuiContext) -> ft.Control:
         return _build(ctx)
     if key == "account":
         from .account import build as _build
+        return _build(ctx)
+    if key == "config":
+        from .config import build as _build
         return _build(ctx)
     return _placeholder(key)
