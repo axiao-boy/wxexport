@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wxexport"
-version = "0.2.4"
+version = "0.2.5"
 description = "本地导出微信 3.x/4.x 聊天记录为 JSON/JSONL"
 readme = "README.md"
 requires-python = ">=3.10"
