@@ -1,20 +1,25 @@
 """Main page: left navigation rail + swappable content area.
 
 The ``main`` coroutine is passed to ``ft.run``. It builds the single-window
-layout and wires navigation; each step's content comes from
+layout, wires navigation, creates the shared :class:`GuiContext`, and swaps
+the content area for whichever step is selected via
 ``wxexport.gui.pages.build_page``.
 """
 
+from __future__ import annotations
+
 import flet as ft
 
-from . import theme
+from ..config import default_wechat_root
 from . import pages
+from . import theme
+from .context import GuiContext, default_gui_work_dir
 
 
-def _rail_destinations():
+def _rail_destinations() -> list[ft.NavigationRailDestination]:
     return [
         ft.NavigationRailDestination(icon=ft.Icons.SEARCH, label="检测"),
-        ft.NavigationRailDestination(icon=ft.Icons.PERSON, label="账号密钥"),
+        ft.NavigationRailDestination(icon=ft.Icons.KEY, label="账号密钥"),
         ft.NavigationRailDestination(icon=ft.Icons.SETTINGS, label="导出配置"),
         ft.NavigationRailDestination(icon=ft.Icons.PLAY_ARROW, label="执行导出"),
         ft.NavigationRailDestination(icon=ft.Icons.PREVIEW, label="预览"),
@@ -32,13 +37,17 @@ async def main(page: ft.Page) -> None:
     page.window.min_width = 900
     page.window.min_height = 600
 
+    ctx = GuiContext(
+        page=page,
+        wechat_root=default_wechat_root(),
+        work_dir=default_gui_work_dir(),
+    )
+    # Shared directory/file picker usable by every page.
+    ctx.file_picker = ft.FilePicker()
+    page.overlay.append(ctx.file_picker)
+
     step_keys = pages.step_keys()
     content = ft.Container(expand=True, padding=0, bgcolor=theme.COLOR_BG)
-
-    def show(index: int) -> None:
-        content.content = pages.build_page(step_keys[index])
-        content.update()
-
     rail = ft.NavigationRail(
         selected_index=0,
         label_type=ft.NavigationRailLabelType.ALL,
@@ -46,18 +55,23 @@ async def main(page: ft.Page) -> None:
         min_extended_width=180,
         bgcolor=theme.COLOR_SURFACE,
         destinations=_rail_destinations(),
-        on_change=lambda e: show(rail.selected_index),
     )
 
-    content.content = pages.build_page(step_keys[0])
+    def show(index: int) -> None:
+        rail.selected_index = index
+        rail.update()
+        content.content = pages.build_page(step_keys[index], ctx)
+        content.update()
+
+    ctx._navigate = show
+    ctx._rerender = lambda: show(rail.selected_index)
+    rail.on_change = lambda _e: show(rail.selected_index)
+
+    content.content = pages.build_page(step_keys[0], ctx)
 
     page.add(
         ft.Row(
-            [
-                rail,
-                ft.VerticalDivider(width=1),
-                content,
-            ],
+            [rail, ft.VerticalDivider(width=1), content],
             expand=True,
             spacing=0,
         )

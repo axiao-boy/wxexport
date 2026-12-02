@@ -1,0 +1,239 @@
+"""Async adapters around the existing ``wxexport`` core library.
+
+Every function here is a thin presentation-layer wrapper: it calls the same
+core functions the CLI uses (``source.discovery``, ``key.memory``,
+``key.memory4``, ``key.store``, ``crypto``) but:
+
+* runs blocking / CPU-heavy calls in ``asyncio.to_thread`` so the Flet event
+  loop never freezes;
+* returns a structured :class:`~wxexport.gui.context.KeyResult` instead of
+  raising ``SystemExit``, so the GUI can render success/failure inline.
+
+No core logic is duplicated — only orchestration and error shaping.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from ..context import KeyResult
+from ...source.discovery import Account
+
+
+def _key4_cache_path(work_dir: Path, wxid: str) -> Path:
+    """Mirror of ``Settings.key4_path_for`` so GUI reuse the same cache file."""
+    safe = "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in wxid)
+    return work_dir / f"key4.{safe}.bin"
+
+
+async def discover_accounts(root: Path) -> list[Account]:
+    """Scan a WeChat data root and return discovered accounts."""
+    from ...source.discovery import discover
+
+    return await asyncio.to_thread(discover, root)
+
+
+async def is_wechat_running() -> bool:
+    """Cheap check whether a WeChat / Weixin process is alive."""
+    from ...key.memory import find_pids as find3
+    from ...key.memory4 import find_pids as find4
+
+    def _scan() -> bool:
+        return bool(find3("WeChat.exe") or find4(("Weixin.exe", "WeChat.exe")))
+
+    return await asyncio.to_thread(_scan)
+
+
+async def obtain_key3(account: Account, work_dir: Path,
+                      persist: bool = True) -> KeyResult:
+    """Resolve a 3.x key: DPAPI cache first, then process-memory scan."""
+    logs: list[str] = []
+    target = account.contact_db or (account.msg_dbs[0] if account.msg_dbs else None)
+    if target is None or not Path(target).exists():
+        return KeyResult(ok=False, mode="", message="该账号没有可用于校验的数据库",
+                         logs=logs)
+
+    def _work() -> KeyResult:
+        from ...crypto import detect_profile, parse_key
+        from ...key import store as key_store
+        from ...key.memory import find_key_from_memory
+
+        cache = work_dir / "key.bin"
+        cached = key_store.load(cache)
+        if cached:
+            key_hex, profile_name = cached
+            try:
+                from ...crypto import PROFILES
+                profile = next((p for p in PROFILES if p.name == profile_name),
+                               PROFILES[0])
+                if detect_profile(parse_key(key_hex), target, profiles=(profile,)):
+                    logs.append(f"使用缓存密钥（{profile_name}）")
+                    return KeyResult(ok=True, mode="cache3",
+                                     message=f"已获取（DPAPI 缓存 · {profile_name}）",
+                                     profile=profile.name, key_hex=key_hex,
+                                     logs=logs)
+            except Exception:
+                pass
+            logs.append("缓存密钥校验失败，尝试重新读取内存")
+
+        logs.append(f"正在从微信进程读取密钥（客户端版本 "
+                    f"{account.client_version or '未知'}）……")
+        try:
+            key = find_key_from_memory(target, account.client_version)
+        except PermissionError as exc:
+            return KeyResult(ok=False, mode="",
+                             message=f"权限不足：{exc}", logs=logs)
+        except RuntimeError as exc:
+            return KeyResult(ok=False, mode="", message=str(exc), logs=logs)
+        except Exception as exc:  # noqa: BLE001 — surface any scan failure
+            return KeyResult(ok=False, mode="",
+                             message=f"读取内存失败：{exc}", logs=logs)
+        if not key:
+            return KeyResult(
+                ok=False, mode="",
+                message="未能从微信内存读取密钥。请确认微信已登录并保持运行，"
+                        "也可在下方手工粘贴 64 位 hex 密钥。",
+                logs=logs)
+        profile = detect_profile(key, target)
+        if not profile:
+            return KeyResult(ok=False, mode="",
+                             message="读取到的密钥无法解密数据库首页", logs=logs)
+        key_hex = key.hex()
+        logs.append(f"已找到密钥（{profile.name}）")
+        if persist:
+            try:
+                work_dir.mkdir(parents=True, exist_ok=True)
+                key_store.save(cache, key_hex, profile.name)
+                logs.append("已用 DPAPI 缓存密钥")
+            except Exception as exc:  # noqa: BLE001
+                logs.append(f"缓存失败（不影响本次使用）：{exc}")
+        return KeyResult(ok=True, mode="memory3",
+                         message=f"已获取（进程内存 · {profile.name}）",
+                         profile=profile.name, key_hex=key_hex, logs=logs)
+
+    return await asyncio.to_thread(_work)
+
+
+async def test_manual_key3(account: Account, key_hex: str) -> KeyResult:
+    """Validate a user-pasted 3.x hex key against the account's databases."""
+    target = account.contact_db or (account.msg_dbs[0] if account.msg_dbs else None)
+    if target is None or not Path(target).exists():
+        return KeyResult(ok=False, mode="manual3",
+                         message="该账号没有可用于校验的数据库")
+
+    def _work() -> KeyResult:
+        from ...crypto import DecryptError, detect_profile, parse_key
+        try:
+            passphrase = parse_key(key_hex)
+        except DecryptError as exc:
+            return KeyResult(ok=False, mode="manual3", message=str(exc))
+        profile = detect_profile(passphrase, target)
+        if not profile:
+            return KeyResult(ok=False, mode="manual3",
+                             message="密钥无法解密数据库首页，请检查后重试")
+        return KeyResult(ok=True, mode="manual3",
+                         message=f"密钥有效（{profile.name}）",
+                         profile=profile.name, key_hex=key_hex)
+
+    return await asyncio.to_thread(_work)
+
+
+async def obtain_key4(account: Account, work_dir: Path,
+                      persist: bool = True) -> KeyResult:
+    """Resolve 4.x per-database keys: DPAPI cache first, then memory scan."""
+    from ...key.memory4 import version_note
+
+    logs: list[str] = []
+    note = version_note(account.client_version)
+    if note:
+        logs.append(note)
+
+    def _work() -> KeyResult:
+        from ...crypto import db_page1_ok
+        from ...key.memory4 import capture_keys, load_cache, save_cache
+
+        key_path = _key4_cache_path(work_dir, account.wxid)
+        keys: dict[str, dict] = {}
+        cached = load_cache(key_path)
+        for rel, info in cached.items():
+            src = account.root / rel
+            try:
+                aes_key = bytes.fromhex(info["aes"])
+            except (KeyError, ValueError):
+                continue
+            if src.exists() and db_page1_ok(src, aes_key):
+                keys[rel] = info
+        if keys:
+            logs.append(f"使用缓存的 4.x 逐库密钥（{len(keys)} 个库）")
+
+        all_dbs = [
+            p for p in (account.root / "db_storage").rglob("*.db")
+            if p.is_file() and p.stat().st_size >= 4096
+            and not p.name.endswith("_fts.db")
+        ]
+        have = {p.relative_to(account.root).as_posix() for p in all_dbs}
+        missing = [r for r in have if r not in keys]
+
+        scanned = False
+        if not keys or missing:
+            scanned = True
+            logs.append("正在扫描微信进程内存获取 4.x 逐库密钥……")
+            captured = capture_keys(account.root, logs.append)
+            if captured:
+                keys.update(captured)
+                logs.append(f"本次扫描匹配 {len(captured)} 个库")
+                if persist:
+                    try:
+                        work_dir.mkdir(parents=True, exist_ok=True)
+                        save_cache(key_path, keys)
+                        logs.append("已用 DPAPI 缓存逐库密钥")
+                    except Exception as exc:  # noqa: BLE001
+                        logs.append(f"缓存失败（不影响本次使用）：{exc}")
+            still_missing = [r for r in have if r not in keys]
+            if still_missing:
+                logs.append(f"警告：仍有 {len(still_missing)} 个库未取到密钥，"
+                            "导出可能缺少对应会话")
+
+        if not keys:
+            version = account.client_version or "未知"
+            return KeyResult(
+                ok=False, mode="", logs=logs,
+                message=f"未能获取 4.x 密钥（客户端版本 {version}）。"
+                        "请确认微信已登录并保持运行，必要时以管理员身份运行。",
+            )
+        return KeyResult(
+            ok=True,
+            mode="cache4" if not scanned else "memory4",
+            message=f"已获取 {len(keys)} 个库的密钥",
+            keys4=keys, logs=logs,
+        )
+
+    return await asyncio.to_thread(_work)
+
+
+async def set_db_dir(account: Account, db_dir: Path) -> KeyResult:
+    """Accept a pre-decrypted database directory (the ``--db-dir`` mode)."""
+    if not db_dir.exists() or not db_dir.is_dir():
+        return KeyResult(ok=False, mode="dbdir",
+                         message=f"目录不存在：{db_dir}")
+    return KeyResult(
+        ok=True, mode="dbdir",
+        message=f"已选择明文库目录（{len(list(db_dir.glob('*.db')))} 个 .db）",
+        db_dir=db_dir,
+    )
+
+
+async def save_key3_cache(account: Account, work_dir: Path,
+                          key_hex: str, profile_name: str) -> bool:
+    """Best-effort persist of a validated 3.x key to the DPAPI cache."""
+    def _work() -> bool:
+        from ...key import store as key_store
+        try:
+            work_dir.mkdir(parents=True, exist_ok=True)
+            key_store.save(work_dir / "key.bin", key_hex, profile_name)
+            return True
+        except Exception:
+            return False
+
+    return await asyncio.to_thread(_work)

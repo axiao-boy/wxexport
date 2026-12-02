@@ -1,12 +1,20 @@
 """Page builders for each step of the export wizard.
 
-M1 ships placeholders; later milestones (M2–M5) replace them with real
-implementations that call into the existing ``wxexport`` core library.
+M2 ships real implementations for the ``detect`` and ``account`` steps; the
+remaining steps (``config`` / ``run`` / ``preview``) still render a
+placeholder card that will be replaced in later milestones.
+
+Every builder receives the shared :class:`~wxexport.gui.context.GuiContext`
+so pages can read/write wizard state and trigger navigation.
 """
+
+from __future__ import annotations
 
 import flet as ft
 
 from .. import theme
+from ..context import GuiContext
+from ...source.discovery import Account
 
 # (key, title, description) — order matches the left navigation rail.
 _STEPS = [
@@ -18,12 +26,12 @@ _STEPS = [
 ]
 
 
-def step_keys():
+def step_keys() -> list[str]:
     """Return the ordered list of step keys."""
     return [key for key, _, _ in _STEPS]
 
 
-def step_title(key):
+def step_title(key: str) -> str:
     """Return the display title for a step key."""
     for k, title, _ in _STEPS:
         if k == key:
@@ -31,19 +39,37 @@ def step_title(key):
     raise KeyError(key)
 
 
-def build_page(key):
-    """Return a placeholder Control for the given step (M1 skeleton).
+def human_size(num_bytes: float) -> str:
+    """Format a byte count as a human-readable string."""
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024:
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
+        size /= 1024
+    return f"{size:.1f} PB"
 
-    Constructs real Flet controls so the tree is validated against the
-    installed Flet version; content is replaced in later milestones.
-    """
+
+def account_subtitle(account: Account) -> str:
+    """One-line summary for an account card."""
+    total = sum(p.stat().st_size for p in account.msg_dbs)
+    parts = [
+        account.version,
+        f"{len(account.msg_dbs)} 个消息库",
+        human_size(total),
+    ]
+    if account.client_version:
+        parts.append(f"微信 {account.client_version}")
+    return "  ·  ".join(parts)
+
+
+def _placeholder(key: str) -> ft.Control:
     title = step_title(key)
     desc = next(d for k, _, d in _STEPS if k == key)
-
     return ft.Container(
         content=ft.Column(
             [
-                ft.Text(title, size=24, weight=ft.FontWeight.BOLD, color=theme.COLOR_TEXT),
+                ft.Text(title, size=24, weight=ft.FontWeight.BOLD,
+                        color=theme.COLOR_TEXT),
                 ft.Text(desc, color=theme.COLOR_TEXT_MUTED),
                 ft.Container(height=theme.SPACING_LG),
                 ft.Card(
@@ -52,33 +78,24 @@ def build_page(key):
                             [
                                 ft.Row(
                                     [
-                                        ft.Icon(
-                                            ft.Icons.CONSTRUCTION,
-                                            color=theme.COLOR_PRIMARY,
-                                            size=28,
-                                        ),
-                                        ft.Text(
-                                            "此页面开发中",
-                                            size=16,
-                                            weight=ft.FontWeight.W_500,
-                                        ),
+                                        ft.Icon(ft.Icons.CONSTRUCTION,
+                                                color=theme.COLOR_PRIMARY, size=28),
+                                        ft.Text("此页面开发中", size=16,
+                                                weight=ft.FontWeight.W_500),
                                     ],
                                     spacing=theme.SPACING_SM,
                                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 ),
                                 ft.Text(
-                                    "M1 工程骨架已就绪：左侧导航可在五个步骤间切换，"
-                                    "后续里程碑将在此页面接入真实功能。",
+                                    "工程骨架已就绪，此步骤的真实功能将在后续里程碑接入。",
                                     color=theme.COLOR_TEXT_MUTED,
                                 ),
                             ],
                             spacing=theme.SPACING_SM,
                         ),
                         padding=ft.Padding.only(
-                            left=theme.SPACING_LG,
-                            top=theme.SPACING_LG,
-                            right=theme.SPACING_LG,
-                            bottom=theme.SPACING_LG,
+                            left=theme.SPACING_LG, top=theme.SPACING_LG,
+                            right=theme.SPACING_LG, bottom=theme.SPACING_LG,
                         ),
                     ),
                     margin=ft.Margin.only(top=theme.SPACING_MD),
@@ -88,10 +105,19 @@ def build_page(key):
             scroll=ft.ScrollMode.AUTO,
         ),
         padding=ft.Padding.only(
-            left=theme.SPACING_LG,
-            top=theme.SPACING_LG,
-            right=theme.SPACING_LG,
-            bottom=theme.SPACING_LG,
+            left=theme.SPACING_LG, top=theme.SPACING_LG,
+            right=theme.SPACING_LG, bottom=theme.SPACING_LG,
         ),
         expand=True,
     )
+
+
+def build_page(key: str, ctx: GuiContext) -> ft.Control:
+    """Return the Control tree for a given step key."""
+    if key == "detect":
+        from .detect import build as _build
+        return _build(ctx)
+    if key == "account":
+        from .account import build as _build
+        return _build(ctx)
+    return _placeholder(key)
