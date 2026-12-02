@@ -38,6 +38,10 @@ def card(title: str, controls: list[ft.Control]) -> ft.Control:
             padding=ft.Padding.only(
                 left=theme.SPACING_LG, top=theme.SPACING_MD,
                 right=theme.SPACING_LG, bottom=theme.SPACING_MD),
+            bgcolor=theme.COLOR_SURFACE,
+            border=border_all(theme.COLOR_BORDER),
+            border_radius=theme.RADIUS_MD,
         ),
         margin=ft.Margin.only(bottom=theme.SPACING_SM),
+        elevation=0,
     )

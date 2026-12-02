@@ -17,21 +17,10 @@ from ..context import GuiContext, default_export_dir
 from ..legal import AV_GUIDE_TEXT
 from ..widgets.common import card
 
-_THEME_MODE = {
-    "light": ft.ThemeMode.LIGHT,
-    "dark": ft.ThemeMode.DARK,
-    "system": ft.ThemeMode.SYSTEM,
-}
-
 
 def apply_theme(ctx: GuiContext) -> None:
-    ctx.page.theme_mode = _THEME_MODE.get(
-        ctx.settings.get("theme", "light"), ft.ThemeMode.LIGHT
-    )
-    try:
-        ctx.page.update()
-    except Exception:  # noqa: BLE001
-        pass
+    """Activate the persisted theme (delegates to :func:`theme.apply_theme`)."""
+    theme.apply_theme(ctx.page, ctx.settings.get("theme", "light"))
 
 
 def _save(ctx: GuiContext) -> None:
@@ -63,6 +52,7 @@ def _on_theme(ctx: GuiContext, value: str) -> None:
     ctx.settings["theme"] = value
     _save(ctx)
     apply_theme(ctx)
+    ctx.rerender()  # rebuild current page so custom colors repaint immediately
     ctx.toast("已切换主题", theme.COLOR_SUCCESS)
 
 
