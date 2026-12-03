@@ -8,6 +8,8 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+# PyInstaller / flet pack 生成的打包描述文件
+*.spec
 .venv/
 venv/
 
